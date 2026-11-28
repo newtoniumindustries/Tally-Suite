@@ -17,8 +17,16 @@ struct StandingsView: View {
         order: .reverse
     ) private var allCompletedMatches: [Match]
     @Query(sort: \GameType.name) private var gameTypes: [GameType]
+    @Query(sort: \Team.name) private var teams: [Team]
 
     @Binding var selectedGameTypeID: UUID?
+    @State private var showingShareSheet = false
+
+    private var teamsByID: [UUID: (team: Team, index: Int)] {
+        Dictionary(
+            uniqueKeysWithValues: teams.enumerated().map { idx, team in (team.id, (team, idx)) }
+        )
+    }
 
     /// Union of saved game types plus any deleted game types that still have completed matches.
     private var filterOptions: [GameTypeFilterOption] {
@@ -113,21 +121,49 @@ struct StandingsView: View {
                         Section("Leaderboard") {
                             ForEach(Array(standings.enumerated()), id: \.element.id) { index, row in
                                 let winPct = Int((row.winPercentage * 100).rounded())
-                                HStack(spacing: 12) {
+                                let teamMeta = teamsByID[row.id]
+                                let badgeTint = teamMeta?.team.resolvedColor(fallbackIndex: teamMeta?.index ?? index).color
+                                    ?? TallyItTeamColor.resolved(token: "", fallbackIndex: index).color
+                                let badgeSymbol = teamMeta?.team.symbolName ?? ""
+
+                                HStack(spacing: 10) {
                                     Text("#\(index + 1)")
                                         .font(.subheadline.weight(.heavy))
                                         .foregroundStyle(index == 0 ? Color.orange : Color.secondary)
-                                        .frame(minWidth: 32, alignment: .leading)
+                                        .frame(minWidth: 28, alignment: .leading)
+
+                                    TeamBadgeIcon(
+                                        name: row.teamName,
+                                        symbolName: badgeSymbol,
+                                        tint: badgeTint,
+                                        size: 32,
+                                        cornerRadius: 8
+                                    )
 
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(row.teamName)
-                                            .font(.headline)
-                                        Text("\(row.gamesPlayed) Played  |  \(row.totalPoints) Total Pts")
+                                        HStack(spacing: 6) {
+                                            Text(row.teamName)
+                                                .font(.headline)
+                                                .lineLimit(1)
+                                            if row.currentWinStreak >= 2 {
+                                                Text("🔥 \(row.currentWinStreak)W")
+                                                    .font(.caption2.weight(.heavy))
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(Color.orange.opacity(0.16), in: Capsule())
+                                                    .foregroundStyle(.orange)
+                                            }
+                                        }
+
+                                        let avgFormatted = String(format: "%.1f", row.averageScore)
+                                        let streakSuffix = row.bestWinStreak >= 2 ? "  |  Best \(row.bestWinStreak)W" : ""
+                                        Text("\(row.gamesPlayed) Played  |  Avg \(avgFormatted)  |  \(row.totalPoints) Pts\(streakSuffix)")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
+                                            .lineLimit(1)
                                     }
 
-                                    Spacer()
+                                    Spacer(minLength: 4)
 
                                     VStack(alignment: .trailing, spacing: 3) {
                                         Text("\(row.wins)W - \(row.losses)L" + (row.ties > 0 ? " - \(row.ties)T" : ""))
@@ -146,7 +182,15 @@ struct StandingsView: View {
             }
             .navigationTitle("Standings")
             .toolbar {
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if !standings.isEmpty {
+                        Button {
+                            showingShareSheet = true
+                        } label: {
+                            Label("Share Standings", systemImage: "square.and.arrow.up")
+                        }
+                    }
+
                     Menu {
                         Button("All Games") { selectedGameTypeID = nil }
                         Divider()
@@ -157,6 +201,13 @@ struct StandingsView: View {
                         Label("Filter Game", systemImage: "line.3.horizontal.decrease.circle")
                     }
                 }
+            }
+            .sheet(isPresented: $showingShareSheet) {
+                ShareStandingsCardSheet(
+                    categoryName: selectedGameName,
+                    matchCount: filteredMatches.count,
+                    standings: standings
+                )
             }
         }
     }

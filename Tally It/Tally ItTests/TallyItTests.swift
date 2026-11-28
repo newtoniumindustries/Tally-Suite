@@ -219,4 +219,159 @@ struct TallyItMatchTests {
         #expect(TallyItDeepLink.parse(URL(string: "https://example.com")!) == nil)
         #expect(TallyItDeepLink.parse(URL(string: "tallyit://match/not-a-uuid")!) == nil)
     }
+
+    @Test("TallyItTeamColor resolves stored tokens and deterministic fallbacks; TallyItIconCatalog handles emojis and monograms")
+    func teamThemeAndIconCatalog() {
+        #expect(TallyItTeamColor.resolved(token: "purple", fallbackIndex: 0) == .purple)
+        #expect(TallyItTeamColor.resolved(token: "", fallbackIndex: 0) == .blue)
+        #expect(TallyItTeamColor.resolved(token: "unknown", fallbackIndex: 1) == .red)
+        #expect(TallyItTeamColor.resolved(token: "", fallbackIndex: TallyItTeamColor.allCases.count) == .blue)
+
+        #expect(TallyItIconCatalog.isEmoji("🦁"))
+        #expect(!TallyItIconCatalog.isEmoji("flame.fill"))
+        #expect(!TallyItIconCatalog.isEmoji("   "))
+        #expect(TallyItIconCatalog.extractFirstEmoji(from: "Go 🏀 Team!") == "🏀")
+        #expect(TallyItIconCatalog.extractFirstEmoji(from: "Plain Text") == nil)
+        #expect(TallyItIconCatalog.monogram(for: "Team Alpha") == "TA")
+        #expect(TallyItIconCatalog.monogram(for: "Sharks") == "SH")
+        #expect(TallyItIconCatalog.monogram(for: "   ") == "?")
+    }
+
+    @Test("Match rotating dealer advances automatically per round, supports manual set, and resets cleanly")
+    func dealerRotationLifecycle() {
+        let gameType = GameType(name: "Hearts", targetScore: 100, lowestScoreWins: true, trackRounds: true)
+        let entries = makeEntries(scores: [0, 0, 0])
+        let match = Match(gameType: gameType, entries: entries, trackDealer: true)
+
+        #expect(match.currentDealerEntry?.id == entries[0].id)
+
+        // Advancing round rotates dealer to Team 2
+        match.advanceRound()
+        #expect(match.currentDealerEntry?.id == entries[1].id)
+
+        // Advancing again rotates to Team 3
+        match.advanceRound()
+        #expect(match.currentDealerEntry?.id == entries[2].id)
+
+        // Advancing wraps back to Team 1
+        match.advanceRound()
+        #expect(match.currentDealerEntry?.id == entries[0].id)
+
+        // Manual set
+        match.setDealer(entryID: entries[2].id)
+        #expect(match.currentDealerEntry?.id == entries[2].id)
+
+        // Restart resets dealer back to index 0
+        match.restartMatchFromZero()
+        #expect(match.dealerIndex == 0)
+        #expect(match.currentDealerEntry?.id == entries[0].id)
+
+        // Completed match hides active dealer
+        match.completeMatch()
+        #expect(match.currentDealerEntry == nil)
+    }
+
+    @Test("StandingsCalculator computes chronological win streaks, best streak, average score, and best match score")
+    func standingsStreaksAndAverages() {
+        let gameType = GameType(name: "Cornhole", targetScore: 21)
+        let teamA = UUID()
+        let teamB = UUID()
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        func makeCompletedMatch(at offset: TimeInterval, scoreA: Int, scoreB: Int) -> Match {
+            let m = Match(
+                gameType: gameType,
+                entries: [
+                    MatchScoreEntry(teamID: teamA, teamName: "Alpha", score: scoreA, sortOrder: 0),
+                    MatchScoreEntry(teamID: teamB, teamName: "Bravo", score: scoreB, sortOrder: 1)
+                ]
+            )
+            m.completeMatch(at: t0.addingTimeInterval(offset))
+            return m
+        }
+
+        // Chronological sequence for Alpha: Win (21), Win (22), Loss (15), Win (21)
+        // Expected Alpha: 3W-1L, currentWinStreak = 1, bestWinStreak = 2, avg = 19.75, bestMatchScore = 22
+        let m1 = makeCompletedMatch(at: 100, scoreA: 21, scoreB: 10)
+        let m2 = makeCompletedMatch(at: 200, scoreA: 22, scoreB: 18)
+        let m3 = makeCompletedMatch(at: 300, scoreA: 15, scoreB: 21)
+        let m4 = makeCompletedMatch(at: 400, scoreA: 21, scoreB: 19)
+
+        // Pass in shuffled order to verify chronological sorting
+        let rows = StandingsCalculator.compute(from: [m4, m2, m1, m3], preferLowerPointsOnTie: false)
+        let alpha = try! #require(rows.first(where: { $0.id == teamA }))
+        let bravo = try! #require(rows.first(where: { $0.id == teamB }))
+
+        #expect(alpha.wins == 3 && alpha.losses == 1)
+        #expect(alpha.currentWinStreak == 1)
+        #expect(alpha.bestWinStreak == 2)
+        #expect(alpha.bestMatchScore == 22)
+        #expect(abs(alpha.averageScore - 19.75) < 0.001)
+
+        #expect(bravo.wins == 1 && bravo.losses == 3)
+        #expect(bravo.currentWinStreak == 0)
+        #expect(bravo.bestWinStreak == 1)
+        #expect(bravo.bestMatchScore == 21)
+    }
+
+    @Test("GameTemplateCatalog provides valid presets with unique IDs and parseable increments")
+    func gameTemplateCatalogValidity() {
+        #expect(GameTemplateCatalog.all.count == 8)
+        let ids = Set(GameTemplateCatalog.all.map(\.id))
+        #expect(ids.count == GameTemplateCatalog.all.count)
+
+        for template in GameTemplateCatalog.all {
+            #expect(!template.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            #expect(!ScoreIncrementParser.parseStrict(template.incrementsRaw).isEmpty)
+            let gameType = template.makeGameType()
+            #expect(gameType.name == template.name)
+            #expect(gameType.lowestScoreWins == template.lowestScoreWins)
+        }
+    }
+
+    @Test("SwiftData persists team appearance and match dealer state cleanly")
+    func swiftDataTeamAppearanceAndDealerPersistence() throws {
+        let schema = Schema([GameType.self, Team.self, Match.self, MatchScoreEntry.self])
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [config])
+        let context = container.mainContext
+
+        let team = Team(name: "Sharks", colorToken: TallyItTeamColor.teal.rawValue, symbolName: "🦈")
+        let game = GameType(name: "Spades", targetScore: 500)
+        context.insert(team)
+        context.insert(game)
+
+        let entryA = MatchScoreEntry(
+            teamID: team.id,
+            teamName: team.name,
+            score: 120,
+            sortOrder: 0,
+            colorToken: team.colorToken,
+            symbolName: team.symbolName
+        )
+        let entryB = MatchScoreEntry(teamID: UUID(), teamName: "Eagles", score: 90, sortOrder: 1)
+        let match = Match(gameType: game, entries: [entryA, entryB], trackDealer: true)
+        match.rotateDealer()
+        context.insert(match)
+        #expect(context.saveReportingError() == nil)
+
+        let fetchedTeams = try context.fetch(FetchDescriptor<Team>())
+        #expect(fetchedTeams.first?.colorToken == "teal")
+        #expect(fetchedTeams.first?.symbolName == "🦈")
+
+        let fetchedMatches = try context.fetch(FetchDescriptor<Match>())
+        let fetchedMatch = try #require(fetchedMatches.first)
+        #expect(fetchedMatch.trackDealer == true)
+        #expect(fetchedMatch.dealerIndex == 1)
+        #expect(fetchedMatch.sortedEntries.first?.symbolName == "🦈")
+
+        #if canImport(ActivityKit)
+        let liveState = TallyItLiveActivityUpdater.makeContentState(from: fetchedMatch)
+        #expect(liveState.teams.count == 2)
+        #expect(liveState.teams[0].symbolName == "🦈")
+        #expect(liveState.teams[0].colorToken == "teal")
+        #expect(liveState.trackDealer == true)
+        #expect(liveState.dealerEntryID == liveState.teams[1].entryID)
+        #endif
+    }
 }

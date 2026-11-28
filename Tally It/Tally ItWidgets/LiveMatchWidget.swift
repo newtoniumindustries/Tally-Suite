@@ -10,7 +10,15 @@ struct LiveMatchTeamSnapshot: Identifiable, Sendable {
     let score: Int
     let currentRoundDelta: Int
     let isWinner: Bool
+    let isDealer: Bool
+    let colorToken: String
+    let symbolName: String
+    let sortOrder: Int
     let roundHistory: [Int]
+
+    var tintColor: Color {
+        TallyItTeamColor.resolved(token: colorToken, fallbackIndex: sortOrder).color
+    }
 }
 
 struct LiveMatchSnapshot: Sendable {
@@ -74,6 +82,7 @@ struct LiveMatchSnapshot: Sendable {
     @MainActor
     static func from(_ match: Match) -> LiveMatchSnapshot {
         let sorted = match.sortedEntries
+        let dealerID = match.currentDealerEntry?.id
         return LiveMatchSnapshot(
             id: match.id,
             gameTypeName: match.gameTypeName,
@@ -92,6 +101,10 @@ struct LiveMatchSnapshot: Sendable {
                     score: entry.score,
                     currentRoundDelta: entry.currentRoundDelta,
                     isWinner: match.isHighlightedWinner(entry),
+                    isDealer: dealerID == entry.id,
+                    colorToken: entry.colorToken,
+                    symbolName: entry.symbolName,
+                    sortOrder: entry.sortOrder,
                     roundHistory: entry.roundHistory
                 )
             },
@@ -111,8 +124,8 @@ struct LiveMatchSnapshot: Sendable {
         winnerBannerText: nil,
         quickIncrements: [-1, 1, 3],
         teams: [
-            LiveMatchTeamSnapshot(id: UUID(), teamName: "Team Alpha", score: 14, currentRoundDelta: 3, isWinner: false, roundHistory: [6, 5]),
-            LiveMatchTeamSnapshot(id: UUID(), teamName: "Team Bravo", score: 11, currentRoundDelta: 1, isWinner: false, roundHistory: [4, 6])
+            LiveMatchTeamSnapshot(id: UUID(), teamName: "Team Alpha", score: 14, currentRoundDelta: 3, isWinner: false, isDealer: true, colorToken: "blue", symbolName: "🦁", sortOrder: 0, roundHistory: [6, 5]),
+            LiveMatchTeamSnapshot(id: UUID(), teamName: "Team Bravo", score: 11, currentRoundDelta: 1, isWinner: false, isDealer: false, colorToken: "orange", symbolName: "🔥", sortOrder: 1, roundHistory: [4, 6])
         ],
         completedRoundCount: 2
     )
@@ -291,6 +304,9 @@ private struct SmallLiveMatchView: View {
             ForEach(snapshot.teams.prefix(2)) { team in
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 4) {
+                        Circle()
+                            .fill(team.isWinner ? Color.green : team.tintColor)
+                            .frame(width: 7, height: 7)
                         if team.isWinner {
                             Image(systemName: "crown.fill")
                                 .font(.caption2)
@@ -299,6 +315,14 @@ private struct SmallLiveMatchView: View {
                         Text(team.teamName)
                             .font(.caption.weight(.semibold))
                             .lineLimit(1)
+                        if team.isDealer {
+                            Text("D")
+                                .font(.system(size: 8, weight: .heavy))
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 1)
+                                .background(team.tintColor.opacity(0.2), in: Capsule())
+                                .foregroundStyle(team.tintColor)
+                        }
                         Spacer(minLength: 2)
                         Text("\(team.score)")
                             .font(.system(.headline, design: .rounded).weight(.heavy))
@@ -376,6 +400,14 @@ private struct MediumLiveMatchView: View {
             VStack(spacing: 6) {
                 ForEach(snapshot.teams.prefix(3)) { team in
                     HStack(spacing: 8) {
+                        TeamBadgeIcon(
+                            name: team.teamName,
+                            symbolName: team.symbolName,
+                            tint: team.isWinner ? .green : team.tintColor,
+                            size: 24,
+                            cornerRadius: 6
+                        )
+
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(spacing: 4) {
                                 if team.isWinner {
@@ -386,6 +418,14 @@ private struct MediumLiveMatchView: View {
                                 Text(team.teamName)
                                     .font(.subheadline.weight(.semibold))
                                     .lineLimit(1)
+                                if team.isDealer {
+                                    Text("D")
+                                        .font(.system(size: 9, weight: .heavy))
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(team.tintColor.opacity(0.2), in: Capsule())
+                                        .foregroundStyle(team.tintColor)
+                                }
                             }
                             if snapshot.trackRounds && !snapshot.isCompleted {
                                 let sign = team.currentRoundDelta >= 0 ? "+" : ""
@@ -488,6 +528,14 @@ private struct LargeLiveMatchView: View {
             VStack(spacing: 8) {
                 ForEach(snapshot.teams.prefix(4)) { team in
                     HStack(spacing: 8) {
+                        TeamBadgeIcon(
+                            name: team.teamName,
+                            symbolName: team.symbolName,
+                            tint: team.isWinner ? .green : team.tintColor,
+                            size: 24,
+                            cornerRadius: 6
+                        )
+
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(spacing: 4) {
                                 if team.isWinner {
@@ -498,6 +546,14 @@ private struct LargeLiveMatchView: View {
                                 Text(team.teamName)
                                     .font(.subheadline.weight(.semibold))
                                     .lineLimit(1)
+                                if team.isDealer {
+                                    Text("D")
+                                        .font(.system(size: 9, weight: .heavy))
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(team.tintColor.opacity(0.2), in: Capsule())
+                                        .foregroundStyle(team.tintColor)
+                                }
                             }
                             if snapshot.trackRounds && !snapshot.isCompleted {
                                 let sign = team.currentRoundDelta >= 0 ? "+" : ""

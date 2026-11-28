@@ -70,13 +70,26 @@ final class Team {
     var id: UUID = UUID()
     var name: String = ""
     var rosterNotes: String = ""
+    var colorToken: String = ""
+    var symbolName: String = ""
     var createdAt: Date = Date()
 
-    init(name: String, rosterNotes: String = "") {
+    init(
+        name: String,
+        rosterNotes: String = "",
+        colorToken: String = "",
+        symbolName: String = ""
+    ) {
         self.id = UUID()
         self.name = name
         self.rosterNotes = rosterNotes
+        self.colorToken = colorToken
+        self.symbolName = symbolName
         self.createdAt = Date()
+    }
+
+    func resolvedColor(fallbackIndex: Int = 0) -> TallyItTeamColor {
+        TallyItTeamColor.resolved(token: colorToken, fallbackIndex: fallbackIndex)
     }
 }
 
@@ -85,20 +98,35 @@ final class MatchScoreEntry {
     var id: UUID = UUID()
     var teamID: UUID = UUID()
     var teamName: String = ""
+    var colorToken: String = ""
+    var symbolName: String = ""
     var score: Int = 0
     var currentRoundDelta: Int = 0
     var roundHistory: [Int] = []
     var sortOrder: Int = 0
     var match: Match? = nil
 
-    init(teamID: UUID, teamName: String, score: Int = 0, sortOrder: Int = 0) {
+    init(
+        teamID: UUID,
+        teamName: String,
+        score: Int = 0,
+        sortOrder: Int = 0,
+        colorToken: String = "",
+        symbolName: String = ""
+    ) {
         self.id = UUID()
         self.teamID = teamID
         self.teamName = teamName
+        self.colorToken = colorToken
+        self.symbolName = symbolName
         self.score = TallyMath.clamp(score)
         self.currentRoundDelta = 0
         self.roundHistory = []
         self.sortOrder = sortOrder
+    }
+
+    var resolvedColor: TallyItTeamColor {
+        TallyItTeamColor.resolved(token: colorToken, fallbackIndex: sortOrder)
     }
 
     /// Recomputes `score` from `roundHistory` + `currentRoundDelta` using consistent `TallyMath` clamping.
@@ -140,6 +168,8 @@ final class Match {
     var lowestScoreWins: Bool = false
     var trackRounds: Bool = true
     var useCondensedView: Bool = true
+    var trackDealer: Bool = false
+    var dealerIndex: Int = 0
     var currentRound: Int = 1
     var startedAt: Date = Date()
     var completedAt: Date? = nil
@@ -150,7 +180,7 @@ final class Match {
     @Relationship(deleteRule: .cascade, inverse: \MatchScoreEntry.match)
     var entries: [MatchScoreEntry] = []
 
-    init(gameType: GameType, entries: [MatchScoreEntry]) {
+    init(gameType: GameType, entries: [MatchScoreEntry], trackDealer: Bool = false) {
         self.id = UUID()
         self.gameTypeID = gameType.id
         self.gameTypeName = gameType.name
@@ -160,11 +190,34 @@ final class Match {
         self.lowestScoreWins = gameType.lowestScoreWins
         self.trackRounds = gameType.trackRounds
         self.useCondensedView = gameType.useCondensedView
+        self.trackDealer = trackDealer
+        self.dealerIndex = 0
         self.currentRound = 1
         self.startedAt = Date()
         self.isCompleted = false
         self.didCommitFinalRoundOnCompletion = false
         self.entries = entries
+    }
+
+    var currentDealerEntry: MatchScoreEntry? {
+        guard trackDealer, !isCompleted else { return nil }
+        let sorted = sortedEntries
+        guard !sorted.isEmpty else { return nil }
+        let safeIdx = ((dealerIndex % sorted.count) + sorted.count) % sorted.count
+        return sorted[safeIdx]
+    }
+
+    func rotateDealer() {
+        let count = entries.count
+        guard count > 0 else { return }
+        dealerIndex = (dealerIndex + 1) % count
+    }
+
+    func setDealer(entryID: UUID) {
+        let sorted = sortedEntries
+        if let idx = sorted.firstIndex(where: { $0.id == entryID }) {
+            dealerIndex = idx
+        }
     }
 
     var increments: [Int] {
@@ -269,6 +322,9 @@ final class Match {
             return true
         } else {
             currentRound += 1
+            if trackDealer {
+                rotateDealer()
+            }
             return false
         }
     }
@@ -333,6 +389,7 @@ final class Match {
     /// Resets a match back to Round 1 with 0 points for all teams.
     func restartMatchFromZero() {
         currentRound = 1
+        dealerIndex = 0
         for entry in entries {
             entry.score = 0
             entry.currentRoundDelta = 0
@@ -347,17 +404,23 @@ final class Match {
 
 // MARK: - Standings Calculation
 
-struct TeamStandingRow: Identifiable, Equatable, Sendable {
+nonisolated struct TeamStandingRow: Identifiable, Equatable, Sendable {
     let id: UUID
     let teamName: String
     var wins: Int = 0
     var losses: Int = 0
     var ties: Int = 0
     var totalPoints: Int = 0
+    var currentWinStreak: Int = 0
+    var bestWinStreak: Int = 0
+    var bestMatchScore: Int? = nil
 
     var gamesPlayed: Int { wins + losses + ties }
     var winPercentage: Double {
         gamesPlayed > 0 ? Double(wins) / Double(gamesPlayed) : 0.0
+    }
+    var averageScore: Double {
+        gamesPlayed > 0 ? Double(totalPoints) / Double(gamesPlayed) : 0.0
     }
 }
 
@@ -368,23 +431,45 @@ enum StandingsCalculator {
     ) -> [TeamStandingRow] {
         var map: [UUID: TeamStandingRow] = [:]
 
-        for match in completedMatches where match.isCompleted {
+        // Process chronologically so currentWinStreak and bestWinStreak reflect true match history order
+        let chronological = completedMatches
+            .filter { $0.isCompleted }
+            .sorted { lhs, rhs in
+                let lDate = lhs.completedAt ?? lhs.startedAt
+                let rDate = rhs.completedAt ?? rhs.startedAt
+                if lDate != rDate { return lDate < rDate }
+                return lhs.id.uuidString < rhs.id.uuidString
+            }
+
+        for match in chronological {
             let bestScore = match.bestScore
 
             for entry in match.entries {
                 var row = map[entry.teamID] ?? TeamStandingRow(id: entry.teamID, teamName: entry.teamName)
                 row.totalPoints = TallyMath.add(row.totalPoints, entry.score)
+                if let existingBest = row.bestMatchScore {
+                    row.bestMatchScore = preferLowerPointsOnTie
+                        ? min(existingBest, entry.score)
+                        : max(existingBest, entry.score)
+                } else {
+                    row.bestMatchScore = entry.score
+                }
 
                 if let winnerID = match.winnerTeamID {
                     if winnerID == entry.teamID {
                         row.wins += 1
+                        row.currentWinStreak += 1
+                        row.bestWinStreak = max(row.bestWinStreak, row.currentWinStreak)
                     } else {
                         row.losses += 1
+                        row.currentWinStreak = 0
                     }
                 } else if let bestScore, entry.score == bestScore {
                     row.ties += 1
+                    row.currentWinStreak = 0
                 } else {
                     row.losses += 1
+                    row.currentWinStreak = 0
                 }
                 map[entry.teamID] = row
             }

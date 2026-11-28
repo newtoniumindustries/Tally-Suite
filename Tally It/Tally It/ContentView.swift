@@ -53,6 +53,7 @@ struct ActiveMatchesView: View {
     @Binding var pendingNewMatch: Bool
 
     @Environment(\.modelContext) private var context
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.isUsingFallbackStore) private var isUsingFallbackStore
 
     @AppStorage("tallyItHasSeededDefaults") private var hasSeededDefaults = false
@@ -67,48 +68,69 @@ struct ActiveMatchesView: View {
     @State private var matchPendingReset: Match?
     @State private var matchPendingDelete: Match?
     @State private var saveErrorMessage: String?
+    @State private var searchText = ""
+    @State private var liveActivityRefreshTick = 0
+
+    private var trimmedSearch: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func matchesSearch(_ match: Match) -> Bool {
+        guard !trimmedSearch.isEmpty else { return true }
+        if match.gameTypeName.localizedCaseInsensitiveContains(trimmedSearch) {
+            return true
+        }
+        return match.entries.contains { $0.teamName.localizedCaseInsensitiveContains(trimmedSearch) }
+    }
 
     private var activeMatches: [Match] {
-        matches.filter { !$0.isCompleted }
+        matches.filter { !$0.isCompleted && matchesSearch($0) }
     }
 
     private var allCompletedMatches: [Match] {
         matches
-            .filter { $0.isCompleted }
+            .filter { $0.isCompleted && matchesSearch($0) }
             .sorted { ($0.completedAt ?? $0.startedAt) > ($1.completedAt ?? $1.startedAt) }
     }
 
-    /// Limited to the last 5 completed games, sorted by most recently completed
+    /// Limited to the last 5 completed games unless actively searching
     private var recentCompletedMatches: [Match] {
-        Array(allCompletedMatches.prefix(5))
+        trimmedSearch.isEmpty ? Array(allCompletedMatches.prefix(5)) : allCompletedMatches
     }
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
             Group {
-                if activeMatches.isEmpty && recentCompletedMatches.isEmpty {
+                if matches.isEmpty {
                     ContentUnavailableView(
                         "No Active Game",
                         systemImage: "flag.2.crossed.fill",
                         description: Text("Tap + to start a new match and pick your teams and game rules.")
                     )
+                } else if activeMatches.isEmpty && recentCompletedMatches.isEmpty {
+                    ContentUnavailableView.search(text: searchText)
                 } else {
                     List {
-                        Section("Active Matches") {
-                            if activeMatches.isEmpty {
-                                Text("No active matches in progress.")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                ForEach(activeMatches) { match in
-                                    NavigationLink(value: match) {
-                                        MatchRowSummaryView(match: match, isCompleted: false)
-                                    }
-                                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                        Button(role: .destructive) {
-                                            matchPendingDelete = match
-                                        } label: {
-                                            Label("Delete", systemImage: "trash")
+                        if !activeMatches.isEmpty || trimmedSearch.isEmpty {
+                            Section("Active Matches") {
+                                if activeMatches.isEmpty {
+                                    Text("No active matches in progress.")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    ForEach(activeMatches) { match in
+                                        NavigationLink(value: match) {
+                                            MatchRowSummaryView(match: match, isCompleted: false)
+                                        }
+                                        .contextMenu {
+                                            activeMatchMenuItems(for: match)
+                                        }
+                                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                            Button(role: .destructive) {
+                                                matchPendingDelete = match
+                                            } label: {
+                                                Label("Delete", systemImage: "trash")
+                                            }
                                         }
                                     }
                                 }
@@ -116,7 +138,7 @@ struct ActiveMatchesView: View {
                         }
 
                         if !recentCompletedMatches.isEmpty {
-                            Section("Recently Completed (Last 5)") {
+                            Section(trimmedSearch.isEmpty ? "Recently Completed (Last 5)" : "Matching Completed (\(recentCompletedMatches.count))") {
                                 ForEach(recentCompletedMatches) { match in
                                     NavigationLink(value: match) {
                                         MatchRowSummaryView(match: match, isCompleted: true)
@@ -145,7 +167,7 @@ struct ActiveMatchesView: View {
                                     }
                                 }
 
-                                if allCompletedMatches.count > 5 {
+                                if trimmedSearch.isEmpty && allCompletedMatches.count > 5 {
                                     NavigationLink {
                                         CompletedMatchesHistoryView(
                                             onReopen: { match in
@@ -168,6 +190,7 @@ struct ActiveMatchesView: View {
                     }
                 }
             }
+            .searchable(text: $searchText, prompt: "Search matches or teams")
             .navigationTitle("Tally: It")
             .navigationDestination(for: Match.self) { match in
                 LiveScoreboardView(match: match)
@@ -175,6 +198,20 @@ struct ActiveMatchesView: View {
             .onAppear {
                 seedDefaultsIfNeeded()
                 consumePendingNavigation()
+            }
+            .task {
+                #if canImport(ActivityKit)
+                await LiveActivityManager.shared.reconcile(with: matches)
+                #endif
+            }
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active else { return }
+                #if canImport(ActivityKit)
+                Task {
+                    await LiveActivityManager.shared.reconcile(with: matches)
+                    liveActivityRefreshTick += 1
+                }
+                #endif
             }
             .onChange(of: pendingMatchID) { _, _ in
                 consumePendingNavigation()
@@ -210,6 +247,10 @@ struct ActiveMatchesView: View {
                     if let error = context.saveReportingError() {
                         saveErrorMessage = error
                     } else {
+                        TallyItWidgetStore.reloadControls()
+                        #if canImport(ActivityKit)
+                        Task { await LiveActivityManager.shared.updateIfActive(for: match) }
+                        #endif
                         navigationPath.append(match)
                     }
                     matchPendingReset = nil
@@ -229,9 +270,15 @@ struct ActiveMatchesView: View {
                 presenting: matchPendingDelete
             ) { match in
                 Button("Delete Match", role: .destructive) {
+                    let deletedID = match.id
                     context.delete(match)
                     if let error = context.saveReportingError() {
                         saveErrorMessage = error
+                    } else {
+                        TallyItWidgetStore.reloadControls()
+                        #if canImport(ActivityKit)
+                        Task { await LiveActivityManager.shared.end(for: deletedID) }
+                        #endif
                     }
                     matchPendingDelete = nil
                 }
@@ -256,6 +303,37 @@ struct ActiveMatchesView: View {
             } message: {
                 Text(saveErrorMessage ?? "")
             }
+        }
+    }
+
+    @ViewBuilder
+    private func activeMatchMenuItems(for match: Match) -> some View {
+        #if canImport(ActivityKit)
+        let _ = liveActivityRefreshTick
+        let isLive = LiveActivityManager.shared.isActive(for: match.id)
+        Button {
+            Task {
+                if isLive {
+                    await LiveActivityManager.shared.end(for: match.id)
+                } else if let error = await LiveActivityManager.shared.start(for: match) {
+                    saveErrorMessage = error
+                }
+                liveActivityRefreshTick += 1
+            }
+        } label: {
+            Label(
+                isLive ? "Stop Live Activity" : "Pin to Dynamic Island",
+                systemImage: isLive ? "stop.circle" : "rectangle.inset.filled.and.person.filled"
+            )
+        }
+
+        Divider()
+        #endif
+
+        Button(role: .destructive) {
+            matchPendingDelete = match
+        } label: {
+            Label("Delete Match", systemImage: "trash")
         }
     }
 
@@ -288,6 +366,10 @@ struct ActiveMatchesView: View {
             saveErrorMessage = error
             return
         }
+        TallyItWidgetStore.reloadControls()
+        #if canImport(ActivityKit)
+        Task { await LiveActivityManager.shared.updateIfActive(for: match) }
+        #endif
         navigationPath.append(match)
     }
 
@@ -318,8 +400,8 @@ struct ActiveMatchesView: View {
             didChange = true
         }
         if teams.isEmpty {
-            context.insert(Team(name: "Team Alpha"))
-            context.insert(Team(name: "Team Bravo"))
+            context.insert(Team(name: "Team Alpha", colorToken: TallyItTeamColor.blue.rawValue))
+            context.insert(Team(name: "Team Bravo", colorToken: TallyItTeamColor.orange.rawValue))
             didChange = true
         }
         if didChange {
@@ -456,9 +538,22 @@ struct MatchRowSummaryView: View {
                         .foregroundStyle(Color.secondary)
                 }
             }
-            Text(match.sortedEntries.map { "\($0.teamName): \($0.score)" }.joined(separator: "  |  "))
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(match.sortedEntries) { entry in
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(entry.resolvedColor.color)
+                                .frame(width: 8, height: 8)
+                            Text("\(entry.teamName): \(entry.score)")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                }
+            }
+            .allowsHitTesting(false)
         }
         .padding(.vertical, 4)
     }

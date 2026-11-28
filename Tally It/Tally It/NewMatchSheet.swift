@@ -14,6 +14,7 @@ struct NewMatchSheet: View {
     @State private var customTargetScoreText: String = ""
     @State private var customMaxRoundsText: String = ""
     @State private var useCondensedView: Bool = true
+    @State private var trackDealer: Bool = false
     @State private var saveErrorMessage: String?
 
     private var selectedGameType: GameType? {
@@ -43,6 +44,44 @@ struct NewMatchSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Quick-Start Templates") {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(GameTemplateCatalog.all) { template in
+                                let isSelected = selectedGameType?.name.caseInsensitiveCompare(template.name) == .orderedSame
+                                Button {
+                                    selectOrCreateTemplate(template)
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Text(template.icon)
+                                            .font(.subheadline)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(template.name)
+                                                .font(.caption.bold())
+                                                .foregroundStyle(isSelected ? .white : .primary)
+                                            Text(template.subtitle)
+                                                .font(.caption2)
+                                                .foregroundStyle(isSelected ? .white.opacity(0.85) : .secondary)
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        isSelected ? template.tint.color : template.tint.color.opacity(0.12),
+                                        in: RoundedRectangle(cornerRadius: 10)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .stroke(template.tint.color.opacity(0.4), lineWidth: 1)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+
                 Section("Game Type") {
                     if !gameTypes.isEmpty {
                         Picker("Game", selection: $selectedGameTypeID) {
@@ -84,6 +123,7 @@ struct NewMatchSheet: View {
                         }
 
                         Toggle("Condensed View (Hide + / - Buttons)", isOn: $useCondensedView)
+                        Toggle("Track Rotating Dealer / Turn", isOn: $trackDealer)
                     } else {
                         Text("No game types saved yet.")
                             .font(.subheadline)
@@ -107,7 +147,7 @@ struct NewMatchSheet: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     } else {
-                        ForEach(teams) { team in
+                        ForEach(Array(teams.enumerated()), id: \.element.id) { index, team in
                             let isSelected = selectedTeamIDs.contains(team.id)
                             Button {
                                 if isSelected {
@@ -116,7 +156,14 @@ struct NewMatchSheet: View {
                                     selectedTeamIDs.insert(team.id)
                                 }
                             } label: {
-                                HStack {
+                                HStack(spacing: 12) {
+                                    TeamBadgeIcon(
+                                        name: team.name,
+                                        symbolName: team.symbolName,
+                                        tint: team.resolvedColor(fallbackIndex: index).color,
+                                        size: 30,
+                                        cornerRadius: 8
+                                    )
                                     Text(team.name)
                                         .foregroundStyle(.primary)
                                     Spacer()
@@ -181,15 +228,41 @@ struct NewMatchSheet: View {
         }
     }
 
+    private func selectOrCreateTemplate(_ template: GameTemplate) {
+        if let existing = gameTypes.first(where: { $0.name.caseInsensitiveCompare(template.name) == .orderedSame }) {
+            selectedGameTypeID = existing.id
+            applyGameTypeDefaults(existing)
+            trackDealer = template.trackDealer
+            return
+        }
+
+        let created = template.makeGameType()
+        context.insert(created)
+        if let error = context.saveReportingError() {
+            saveErrorMessage = error
+            return
+        }
+        selectedGameTypeID = created.id
+        applyGameTypeDefaults(created)
+        trackDealer = template.trackDealer
+    }
+
     private func startMatch() {
         guard let game = selectedGameType, canStart else { return }
         let chosenTeams = teams.filter { selectedTeamIDs.contains($0.id) }
         guard chosenTeams.count >= 2 else { return }
 
         let entries = chosenTeams.enumerated().map { index, team in
-            MatchScoreEntry(teamID: team.id, teamName: team.name, score: 0, sortOrder: index)
+            MatchScoreEntry(
+                teamID: team.id,
+                teamName: team.name,
+                score: 0,
+                sortOrder: index,
+                colorToken: team.colorToken,
+                symbolName: team.symbolName
+            )
         }
-        let match = Match(gameType: game, entries: entries)
+        let match = Match(gameType: game, entries: entries, trackDealer: trackDealer)
         match.targetScore = TallyMath.parsePositiveInt(customTargetScoreText)
         match.maxRounds = TallyMath.parsePositiveInt(customMaxRoundsText)
         match.useCondensedView = useCondensedView
@@ -198,6 +271,7 @@ struct NewMatchSheet: View {
             saveErrorMessage = error
             return
         }
+        TallyItWidgetStore.reloadControls()
         dismiss()
     }
 }

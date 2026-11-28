@@ -10,8 +10,8 @@ struct SetupView: View {
     @Query(sort: \GameType.name) private var gameTypes: [GameType]
 
     @State private var newTeamName = ""
-    @State private var teamBeingRenamed: Team?
-    @State private var renameTeamText = ""
+    @State private var teamBeingEdited: Team?
+    @State private var teamBeingEditedIndex: Int = 0
 
     @State private var newGameName = ""
     @State private var newGameIncrements = ScoreIncrementParser.defaultRaw
@@ -85,21 +85,28 @@ struct SetupView: View {
                     }
                 }
 
-                Section("Teams (\(teams.count)) — Tap to Rename") {
+                Section("Teams (\(teams.count)) — Tap to Customize") {
                     if teams.isEmpty {
                         Text("No teams added yet.")
                             .foregroundStyle(.secondary)
                     } else {
-                        ForEach(teams) { team in
+                        ForEach(Array(teams.enumerated()), id: \.element.id) { index, team in
                             Button {
-                                teamBeingRenamed = team
-                                renameTeamText = team.name
+                                teamBeingEditedIndex = index
+                                teamBeingEdited = team
                             } label: {
-                                HStack {
+                                HStack(spacing: 12) {
+                                    TeamBadgeIcon(
+                                        name: team.name,
+                                        symbolName: team.symbolName,
+                                        tint: team.resolvedColor(fallbackIndex: index).color,
+                                        size: 32,
+                                        cornerRadius: 8
+                                    )
                                     Text(team.name)
                                         .foregroundStyle(.primary)
                                     Spacer()
-                                    Image(systemName: "pencil")
+                                    Image(systemName: "slider.horizontal.3")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -107,6 +114,52 @@ struct SetupView: View {
                         }
                         .onDelete(perform: deleteTeams)
                     }
+                }
+
+                Section {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(GameTemplateCatalog.all) { template in
+                                let alreadyExists = gameTypes.contains {
+                                    $0.name.caseInsensitiveCompare(template.name) == .orderedSame
+                                }
+                                Button {
+                                    applyTemplateToForm(template)
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Text(template.icon)
+                                            .font(.subheadline)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(template.name)
+                                                .font(.caption.bold())
+                                                .foregroundStyle(.primary)
+                                            Text(template.subtitle)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        if alreadyExists {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.caption2)
+                                                .foregroundStyle(.green)
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(template.tint.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .stroke(template.tint.color.opacity(0.35), lineWidth: 1)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                } header: {
+                    Text("Quick-Start Game Templates")
+                } footer: {
+                    Text("Tap a preset to pre-fill the game builder below.")
                 }
 
                 Section("Create New Game Type") {
@@ -197,24 +250,12 @@ struct SetupView: View {
                     Button("Done") { TallyKeyboard.dismiss() }
                 }
             }
-            .alert(
-                "Rename Team",
-                isPresented: Binding(
-                    get: { teamBeingRenamed != nil },
-                    set: { if !$0 { teamBeingRenamed = nil } }
-                ),
-                presenting: teamBeingRenamed
-            ) { team in
-                TextField("Team Name", text: $renameTeamText)
-                Button("Save") {
-                    renameTeam(team, to: renameTeamText)
-                    teamBeingRenamed = nil
-                }
-                Button("Cancel", role: .cancel) {
-                    teamBeingRenamed = nil
-                }
-            } message: { _ in
-                Text("Enter a unique name for this team. Existing match entries will also reflect the new name.")
+            .sheet(item: $teamBeingEdited) { team in
+                TeamAppearancePickerSheet(
+                    team: team,
+                    allTeams: teams,
+                    fallbackIndex: teamBeingEditedIndex
+                )
             }
             .alert(
                 "Could Not Save",
@@ -242,30 +283,14 @@ struct SetupView: View {
         TallyKeyboard.dismiss()
     }
 
-    private func renameTeam(_ team: Team, to proposedName: String) {
-        let trimmed = proposedName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let duplicate = teams.contains {
-            $0.id != team.id && $0.name.caseInsensitiveCompare(trimmed) == .orderedSame
-        }
-        guard !duplicate else {
-            saveErrorMessage = "A team named \"\(trimmed)\" already exists."
-            return
-        }
-
-        team.name = trimmed
-        let targetTeamID = team.id
-        let descriptor = FetchDescriptor<MatchScoreEntry>(
-            predicate: #Predicate { $0.teamID == targetTeamID }
-        )
-        if let entries = try? context.fetch(descriptor) {
-            for entry in entries {
-                entry.teamName = trimmed
-            }
-        }
-        if let error = context.saveReportingError() {
-            saveErrorMessage = error
-        }
+    private func applyTemplateToForm(_ template: GameTemplate) {
+        newGameName = template.name
+        newGameIncrements = template.incrementsRaw
+        newGameTargetScore = template.targetScore.map(String.init) ?? ""
+        newGameMaxRounds = template.maxRounds.map(String.init) ?? ""
+        newGameTrackRounds = template.trackRounds
+        newGameLowestWins = template.lowestScoreWins
+        newGameCondensedView = template.useCondensedView
     }
 
     private func deleteTeams(offsets: IndexSet) {
