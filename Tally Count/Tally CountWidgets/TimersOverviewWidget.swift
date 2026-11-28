@@ -252,18 +252,25 @@ private struct TimersOverviewWidgetView: View {
 
             if let streak = snap.streak, !snap.isUpcomingStart {
                 Button(intent: ToggleStreakTodayIntent(itemID: timer.id)) {
-                    Label(
-                        streak.isCompletedToday ? "Done" : "Check",
-                        systemImage: streak.isCompletedToday ? "checkmark.circle.fill" : "circle"
-                    )
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(
-                        streak.isCompletedToday ? Color.green : tint.opacity(0.2),
-                        in: Capsule()
-                    )
-                    .foregroundStyle(streak.isCompletedToday ? Color.white : tint)
+                    let labelText = streak.isCompletedToday
+                        ? "Done"
+                        : (streak.isFrozenToday ? "Frozen" : (streak.isTodayRestDay ? "Rest" : "Check"))
+                    let iconName = streak.isCompletedToday
+                        ? "checkmark.circle.fill"
+                        : (streak.isFrozenToday ? "snowflake" : (streak.isTodayRestDay ? "moon.zzz.fill" : "circle"))
+                    let bg: Color = streak.isCompletedToday
+                        ? .green
+                        : (streak.isFrozenToday ? Color.cyan.opacity(0.22) : (streak.isTodayRestDay ? Color.secondary.opacity(0.16) : tint.opacity(0.2)))
+                    let fg: Color = streak.isCompletedToday
+                        ? .white
+                        : (streak.isFrozenToday ? .cyan : (streak.isTodayRestDay ? .secondary : tint))
+
+                    Label(labelText, systemImage: iconName)
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(bg, in: Capsule())
+                        .foregroundStyle(fg)
                 }
                 .buttonStyle(.plain)
             } else if let progress = snap.progress {

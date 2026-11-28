@@ -58,18 +58,25 @@ struct CountdownCardView: View {
                     Button {
                         onToggle()
                     } label: {
-                        Label(
-                            streak.isCompletedToday ? "Done" : "Check In",
-                            systemImage: streak.isCompletedToday ? "checkmark.circle.fill" : "circle"
-                        )
-                        .font(.caption.bold())
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(
-                            streak.isCompletedToday ? Color.green : themeColor.opacity(0.18),
-                            in: Capsule()
-                        )
-                        .foregroundStyle(streak.isCompletedToday ? Color.white : themeColor)
+                        let buttonTitle = streak.isCompletedToday
+                            ? "Done"
+                            : (streak.isFrozenToday ? "Frozen" : (streak.isTodayRestDay ? "Rest Day" : "Check In"))
+                        let buttonIcon = streak.isCompletedToday
+                            ? "checkmark.circle.fill"
+                            : (streak.isFrozenToday ? "snowflake" : (streak.isTodayRestDay ? "moon.zzz.fill" : "circle"))
+                        let bgColor: Color = streak.isCompletedToday
+                            ? .green
+                            : (streak.isFrozenToday ? Color.cyan.opacity(0.22) : (streak.isTodayRestDay ? Color.secondary.opacity(0.16) : themeColor.opacity(0.18)))
+                        let fgColor: Color = streak.isCompletedToday
+                            ? .white
+                            : (streak.isFrozenToday ? .cyan : (streak.isTodayRestDay ? .secondary : themeColor))
+
+                        Label(buttonTitle, systemImage: buttonIcon)
+                            .font(.caption.bold())
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(bgColor, in: Capsule())
+                            .foregroundStyle(fgColor)
                     }
                     .buttonStyle(.borderless)
                     .disabled(!canCheckIn)
@@ -99,20 +106,34 @@ struct CountdownCardView: View {
                 HStack(spacing: 6) {
                     ForEach(streak.recentSevenDays) { day in
                         Circle()
-                            .fill(day.isCompleted ? themeColor : (day.isEditable ? Color(.tertiarySystemFill) : Color.clear))
+                            .fill(
+                                day.isCompleted
+                                    ? themeColor
+                                    : (day.isFrozen ? Color.cyan : (day.isEditable && !day.isScheduledRestDay ? Color(.tertiarySystemFill) : Color.clear))
+                            )
                             .frame(width: 10, height: 10)
                             .overlay(
                                 Circle()
                                     .stroke(
                                         day.isToday
                                             ? themeColor
-                                            : (day.isEditable ? Color.secondary.opacity(0.25) : Color.secondary.opacity(0.12)),
+                                            : (day.isFrozen ? Color.cyan : (day.isEditable ? Color.secondary.opacity(day.isScheduledRestDay ? 0.35 : 0.25) : Color.secondary.opacity(0.12))),
                                         lineWidth: day.isToday ? 1.5 : 1
                                     )
                             )
                     }
 
                     Spacer()
+
+                    if streak.activeWeekdaysMask != WeekdayMask.allDays {
+                        Text(WeekdayMask.summaryLabel(for: streak.activeWeekdaysMask))
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Text("•")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
 
                     Text("Best: \(streak.longestStreak)d")
                         .font(.caption2.weight(.medium))

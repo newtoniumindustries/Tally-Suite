@@ -5,7 +5,7 @@ import TallyCore
 
 // MARK: - Domain Enums
 
-enum CountdownMode: String, CaseIterable, Identifiable, Sendable {
+nonisolated enum CountdownMode: String, CaseIterable, Identifiable, Sendable {
     case countdown
     case countup
     case streak
@@ -29,7 +29,7 @@ enum CountdownMode: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-enum RepeatRule: String, CaseIterable, Identifiable, Sendable {
+nonisolated enum RepeatRule: String, CaseIterable, Identifiable, Sendable {
     case none
     case daily
     case weekly
@@ -67,7 +67,7 @@ enum RepeatRule: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-enum CountdownThemeColor: String, CaseIterable, Identifiable, Sendable {
+nonisolated enum CountdownThemeColor: String, CaseIterable, Identifiable, Sendable {
     case orange
     case blue
     case indigo
@@ -133,6 +133,95 @@ enum DurationUnit: String, CaseIterable, Identifiable, Sendable {
         case .hours: return 60
         case .days: return 1440
         }
+    }
+}
+
+enum DisplayUnitStyle: String, CaseIterable, Identifiable, Sendable {
+    case auto
+    case daysOnly
+    case weeksAndDays
+    case monthsAndDays
+    case totalHours
+
+    nonisolated var id: String { rawValue }
+
+    nonisolated var displayName: String {
+        switch self {
+        case .auto: return "Auto (Detailed)"
+        case .daysOnly: return "Total Days"
+        case .weeksAndDays: return "Weeks & Days"
+        case .monthsAndDays: return "Months & Days"
+        case .totalHours: return "Total Hours"
+        }
+    }
+
+    nonisolated var shortLabel: String {
+        switch self {
+        case .auto: return "Auto"
+        case .daysOnly: return "Days"
+        case .weeksAndDays: return "Weeks"
+        case .monthsAndDays: return "Months"
+        case .totalHours: return "Hours"
+        }
+    }
+
+    nonisolated var nextStyle: DisplayUnitStyle {
+        let all = Self.allCases
+        guard let idx = all.firstIndex(of: self) else { return .auto }
+        return all[(idx + 1) % all.count]
+    }
+}
+
+/// Bitmask over Gregorian weekdays where bit 0 = Sunday (`Calendar.weekday == 1`) through bit 6 = Saturday (`weekday == 7`).
+enum WeekdayMask: Sendable {
+    nonisolated static let allDays: Int = 0b1111111
+    nonisolated static let weekdays: Int = 0b0111110 // Mon–Fri
+    nonisolated static let weekends: Int = 0b1000001 // Sun & Sat
+
+    nonisolated static let orderedWeekdays: [(weekday: Int, narrow: String, short: String)] = [
+        (1, "S", "Sun"),
+        (2, "M", "Mon"),
+        (3, "T", "Tue"),
+        (4, "W", "Wed"),
+        (5, "T", "Thu"),
+        (6, "F", "Fri"),
+        (7, "S", "Sat")
+    ]
+
+    nonisolated static func normalized(_ mask: Int) -> Int {
+        let masked = mask & allDays
+        return masked == 0 ? allDays : masked
+    }
+
+    nonisolated static func isActive(weekday: Int, in mask: Int) -> Bool {
+        guard (1...7).contains(weekday) else { return true }
+        let safeMask = normalized(mask)
+        return (safeMask & (1 << (weekday - 1))) != 0
+    }
+
+    nonisolated static func isActive(date: Date, in mask: Int, calendar: Calendar = .current) -> Bool {
+        let weekday = calendar.component(.weekday, from: date)
+        return isActive(weekday: weekday, in: mask)
+    }
+
+    /// Toggles `weekday` (1 = Sun ... 7 = Sat), preventing the user from leaving zero active days.
+    nonisolated static func toggling(weekday: Int, in mask: Int) -> Int {
+        guard (1...7).contains(weekday) else { return normalized(mask) }
+        let safeMask = normalized(mask)
+        let bit = 1 << (weekday - 1)
+        let toggled = safeMask ^ bit
+        return toggled == 0 ? safeMask : toggled
+    }
+
+    nonisolated static func summaryLabel(for mask: Int) -> String {
+        let safeMask = normalized(mask)
+        if safeMask == allDays { return "Every Day" }
+        if safeMask == weekdays { return "Weekdays" }
+        if safeMask == weekends { return "Weekends" }
+        let names = orderedWeekdays
+            .filter { isActive(weekday: $0.weekday, in: safeMask) }
+            .map(\.short)
+        return names.joined(separator: ", ")
     }
 }
 
@@ -202,6 +291,9 @@ final class CountdownItem {
     var alertAtCompletion: Bool = true
     var alertLeadMinutes: Int = 0
     var completedDayKeys: [String] = []
+    var frozenDayKeys: [String] = []
+    var activeWeekdaysMask: Int = WeekdayMask.allDays
+    var displayUnitRaw: String = DisplayUnitStyle.auto.rawValue
     var dailyReminderHour: Int = 20
     var dailyReminderMinute: Int = 0
     var colorToken: String = CountdownThemeColor.orange.rawValue
@@ -224,6 +316,9 @@ final class CountdownItem {
         alertAtCompletion: Bool = true,
         alertLeadMinutes: Int = 0,
         completedDayKeys: [String] = [],
+        frozenDayKeys: [String] = [],
+        activeWeekdaysMask: Int = WeekdayMask.allDays,
+        displayUnitStyle: DisplayUnitStyle = .auto,
         dailyReminderHour: Int = 20,
         dailyReminderMinute: Int = 0,
         colorTheme: CountdownThemeColor = .orange,
@@ -244,7 +339,12 @@ final class CountdownItem {
         self.alertsEnabled = alertsEnabled
         self.alertAtCompletion = alertAtCompletion
         self.alertLeadMinutes = TallyMath.clamp(alertLeadMinutes, min: 0, max: 525_600)
-        self.completedDayKeys = Array(Set(completedDayKeys)).sorted()
+        let cleanCompleted = Set(completedDayKeys)
+        let cleanFrozen = Set(frozenDayKeys).subtracting(cleanCompleted)
+        self.completedDayKeys = cleanCompleted.sorted()
+        self.frozenDayKeys = cleanFrozen.sorted()
+        self.activeWeekdaysMask = WeekdayMask.normalized(activeWeekdaysMask)
+        self.displayUnitRaw = displayUnitStyle.rawValue
         self.dailyReminderHour = TallyMath.clamp(dailyReminderHour, min: 0, max: 23)
         self.dailyReminderMinute = TallyMath.clamp(dailyReminderMinute, min: 0, max: 59)
         self.colorToken = colorTheme.rawValue
@@ -276,6 +376,11 @@ final class CountdownItem {
         set { colorToken = newValue.rawValue }
     }
 
+    var displayUnitStyle: DisplayUnitStyle {
+        get { DisplayUnitStyle(rawValue: displayUnitRaw) ?? .auto }
+        set { displayUnitRaw = newValue.rawValue }
+    }
+
     var valueSnapshot: CountdownItemValue {
         CountdownItemValue(
             id: id,
@@ -291,6 +396,9 @@ final class CountdownItem {
             alertAtCompletion: alertAtCompletion,
             alertLeadMinutes: alertLeadMinutes,
             completedDayKeys: completedDayKeys,
+            frozenDayKeys: frozenDayKeys,
+            activeWeekdaysMask: WeekdayMask.normalized(activeWeekdaysMask),
+            displayUnitStyle: displayUnitStyle,
             dailyReminderHour: dailyReminderHour,
             dailyReminderMinute: dailyReminderMinute
         )
@@ -309,7 +417,13 @@ final class CountdownItem {
         return completedDayKeys.contains(key)
     }
 
+    func isFrozen(on date: Date, calendar: Calendar = .current) -> Bool {
+        let key = CountdownCalculator.dayKey(for: date, calendar: calendar)
+        return frozenDayKeys.contains(key)
+    }
+
     /// Toggles streak completion for `date` only if `date` falls within `startDate...today`.
+    /// Checking in a frozen day automatically unfreezes it.
     /// Returns `true` if `completedDayKeys` changed.
     @discardableResult
     func toggleCompletion(on date: Date, now: Date = Date(), calendar: Calendar = .current) -> Bool {
@@ -320,13 +434,41 @@ final class CountdownItem {
         guard day >= startDay && day <= today else { return false }
 
         let key = CountdownCalculator.dayKey(for: day, calendar: calendar)
-        var set = Set(completedDayKeys)
-        if set.contains(key) {
-            set.remove(key)
+        var completed = Set(completedDayKeys)
+        var frozen = Set(frozenDayKeys)
+        if completed.contains(key) {
+            completed.remove(key)
         } else {
-            set.insert(key)
+            completed.insert(key)
+            frozen.remove(key)
         }
-        completedDayKeys = set.sorted()
+        completedDayKeys = completed.sorted()
+        frozenDayKeys = frozen.sorted()
+        return true
+    }
+
+    /// Toggles a Freeze/Rest day for `date` within `startDate...today`.
+    /// Freezing a completed day removes its completion so the day preserves the streak without inflating the count.
+    /// Returns `true` if `frozenDayKeys` changed.
+    @discardableResult
+    func toggleFreeze(on date: Date, now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        guard mode == .streak else { return false }
+        let day = calendar.startOfDay(for: date)
+        let startDay = calendar.startOfDay(for: startDate)
+        let today = calendar.startOfDay(for: now)
+        guard day >= startDay && day <= today else { return false }
+
+        let key = CountdownCalculator.dayKey(for: day, calendar: calendar)
+        var frozen = Set(frozenDayKeys)
+        var completed = Set(completedDayKeys)
+        if frozen.contains(key) {
+            frozen.remove(key)
+        } else {
+            frozen.insert(key)
+            completed.remove(key)
+        }
+        frozenDayKeys = frozen.sorted()
+        completedDayKeys = completed.sorted()
         return true
     }
 
@@ -367,6 +509,7 @@ final class CountdownItem {
                 targetDate = today
             }
             completedDayKeys = []
+            frozenDayKeys = []
             return
         }
 
@@ -414,6 +557,9 @@ struct CountdownItemValue: Sendable, Equatable {
     let alertAtCompletion: Bool
     let alertLeadMinutes: Int
     let completedDayKeys: [String]
+    let frozenDayKeys: [String]
+    let activeWeekdaysMask: Int
+    let displayUnitStyle: DisplayUnitStyle
     let dailyReminderHour: Int
     let dailyReminderMinute: Int
 
@@ -431,6 +577,9 @@ struct CountdownItemValue: Sendable, Equatable {
         alertAtCompletion: Bool,
         alertLeadMinutes: Int,
         completedDayKeys: [String] = [],
+        frozenDayKeys: [String] = [],
+        activeWeekdaysMask: Int = WeekdayMask.allDays,
+        displayUnitStyle: DisplayUnitStyle = .auto,
         dailyReminderHour: Int = 20,
         dailyReminderMinute: Int = 0
     ) {
@@ -447,6 +596,9 @@ struct CountdownItemValue: Sendable, Equatable {
         self.alertAtCompletion = alertAtCompletion
         self.alertLeadMinutes = alertLeadMinutes
         self.completedDayKeys = completedDayKeys
+        self.frozenDayKeys = frozenDayKeys
+        self.activeWeekdaysMask = WeekdayMask.normalized(activeWeekdaysMask)
+        self.displayUnitStyle = displayUnitStyle
         self.dailyReminderHour = dailyReminderHour
         self.dailyReminderMinute = dailyReminderMinute
     }
@@ -456,6 +608,8 @@ struct StreakDayStatus: Identifiable, Equatable, Sendable {
     let id: String
     let date: Date
     let isCompleted: Bool
+    let isFrozen: Bool
+    let isScheduledRestDay: Bool
     let isToday: Bool
     let isEditable: Bool
 }
@@ -465,13 +619,19 @@ struct StreakSnapshot: Equatable, Sendable {
     let endDay: Date?
     let today: Date
     let isCompletedToday: Bool
+    let isFrozenToday: Bool
+    let isTodayRestDay: Bool
     let currentStreak: Int
     let longestStreak: Int
     let totalCompletedDays: Int
+    let totalFrozenDays: Int
+    let completionRate: Double
+    let activeWeekdaysMask: Int
     let goalDays: Int?
     let progress: Double?
     let isComplete: Bool
     let recentSevenDays: [StreakDayStatus]
+    let heatmapDays: [StreakDayStatus]
 
     nonisolated var primaryHeadline: String {
         if let goalDays, goalDays > 0 {
@@ -521,6 +681,52 @@ struct CountdownDurationBreakdown: Equatable, Sendable {
         }
         return "\(seconds)s"
     }
+
+    nonisolated func formatted(
+        style: DisplayUnitStyle,
+        isAllDay: Bool,
+        monthsComponent: Int = 0,
+        daysAfterMonths: Int = 0
+    ) -> String {
+        switch style {
+        case .auto:
+            return formattedCompact(isAllDay: isAllDay)
+        case .daysOnly:
+            if days == 0 {
+                return totalSeconds == 0 ? "0 Days" : "< 1 Day"
+            }
+            return days == 1 ? "1 Day" : "\(days) Days"
+        case .weeksAndDays:
+            let weeks = days / 7
+            let remDays = days % 7
+            if weeks == 0 {
+                if days == 0 {
+                    return totalSeconds == 0 ? "0 Days" : (isAllDay ? "< 1 Day" : "\(hours)h \(minutes)m")
+                }
+                return days == 1 ? "1 Day" : "\(days) Days"
+            }
+            return remDays == 0
+                ? (weeks == 1 ? "1 Week" : "\(weeks) Weeks")
+                : "\(weeks)w \(remDays)d"
+        case .monthsAndDays:
+            if monthsComponent == 0 {
+                if days == 0 {
+                    return totalSeconds == 0 ? "0 Days" : (isAllDay ? "< 1 Day" : "\(hours)h \(minutes)m")
+                }
+                return days == 1 ? "1 Day" : "\(days) Days"
+            }
+            return daysAfterMonths == 0
+                ? (monthsComponent == 1 ? "1 Month" : "\(monthsComponent) Months")
+                : "\(monthsComponent)mo \(daysAfterMonths)d"
+        case .totalHours:
+            let totalHrs = totalSeconds / 3_600
+            if totalHrs == 0 {
+                let mins = totalSeconds / 60
+                return mins > 0 ? "\(mins) Min" : "\(seconds) Sec"
+            }
+            return totalHrs == 1 ? "1 Hour" : "\(totalHrs) Hours"
+        }
+    }
 }
 
 struct CountdownSnapshot: Equatable, Sendable {
@@ -529,9 +735,12 @@ struct CountdownSnapshot: Equatable, Sendable {
     let isComplete: Bool
     let isUpcomingStart: Bool
     let hasGoal: Bool
+    let displayUnitStyle: DisplayUnitStyle
     let effectiveStartDate: Date
     let effectiveTargetDate: Date?
     let primaryBreakdown: CountdownDurationBreakdown
+    let monthsComponent: Int
+    let daysAfterMonths: Int
     let remainingToGoal: CountdownDurationBreakdown?
     let progress: Double?
     let elapsedDaysCount: Int
@@ -544,21 +753,31 @@ struct CountdownSnapshot: Equatable, Sendable {
             if isComplete {
                 return isAllDay ? "Today / Reached" : "Reached!"
             }
-            return primaryBreakdown.formattedCompact(isAllDay: isAllDay)
+            return primaryBreakdown.formatted(
+                style: displayUnitStyle,
+                isAllDay: isAllDay,
+                monthsComponent: monthsComponent,
+                daysAfterMonths: daysAfterMonths
+            )
         case .countup:
             if isUpcomingStart {
-                return "Starts in \(primaryBreakdown.formattedCompact(isAllDay: isAllDay))"
+                return "Starts in \(primaryBreakdown.formatted(style: displayUnitStyle, isAllDay: isAllDay, monthsComponent: monthsComponent, daysAfterMonths: daysAfterMonths))"
             }
             if hasGoal, let goalDays = totalGoalDays, goalDays > 0 {
                 if isComplete {
                     return "Completed (\(goalDays)d)"
                 }
-                if isAllDay {
+                if isAllDay && displayUnitStyle == .auto {
                     let displayDay = min(elapsedDaysCount + 1, goalDays)
                     return "Day \(displayDay) of \(goalDays)"
                 }
             }
-            return primaryBreakdown.formattedCompact(isAllDay: isAllDay)
+            return primaryBreakdown.formatted(
+                style: displayUnitStyle,
+                isAllDay: isAllDay,
+                monthsComponent: monthsComponent,
+                daysAfterMonths: daysAfterMonths
+            )
         case .streak:
             return streak?.primaryHeadline ?? "0 Day Streak"
         }
@@ -590,8 +809,16 @@ struct ScheduledDailyReminder: Equatable, Sendable {
 enum CountdownCalculator: Sendable {
     nonisolated static let maxLeadMinutes = 525_600 // 365 days
 
+    nonisolated static func notificationPrefix(for itemID: UUID) -> String {
+        "tally-count-\(itemID.uuidString)-"
+    }
+
     nonisolated static func notificationIdentifier(for itemID: UUID, kind: ScheduledAlert.Kind) -> String {
-        "tally-count-\(itemID.uuidString)-\(kind.rawValue)"
+        "\(notificationPrefix(for: itemID))\(kind.rawValue)"
+    }
+
+    nonisolated static func streakReminderIdentifier(for itemID: UUID, dayKey: String) -> String {
+        "\(notificationPrefix(for: itemID))streak-\(dayKey)"
     }
 
     nonisolated static func allNotificationIdentifiers(for itemID: UUID) -> [String] {
@@ -689,6 +916,7 @@ enum CountdownCalculator: Sendable {
         let startDay = calendar.startOfDay(for: item.startDate)
         let today = calendar.startOfDay(for: now)
         let endDay: Date? = item.hasTargetDate ? calendar.startOfDay(for: item.targetDate) : nil
+        let mask = WeekdayMask.normalized(item.activeWeekdaysMask)
 
         let goalDays: Int?
         if let endDay {
@@ -708,48 +936,83 @@ enum CountdownCalculator: Sendable {
             }
         )
 
+        let validFrozenDates: Set<Date> = Set(
+            item.frozenDayKeys.compactMap { key -> Date? in
+                guard let parsed = date(fromDayKey: key, calendar: calendar) else { return nil }
+                let normalized = calendar.startOfDay(for: parsed)
+                guard normalized >= startDay && normalized <= today, !validDates.contains(normalized) else {
+                    return nil
+                }
+                return normalized
+            }
+        )
+
         let isCompletedToday = validDates.contains(today)
+        let isFrozenToday = validFrozenDates.contains(today)
+        let isTodayRestDay = !WeekdayMask.isActive(date: today, in: mask, calendar: calendar)
 
-        // Current consecutive streak: ends at today (if completed today) or yesterday (if still active today).
-        // Resets to 0 if yesterday was missed and today is not completed.
+        // Current consecutive streak:
+        // - Completed day (even on a scheduled rest day) adds +1
+        // - Frozen day or scheduled rest day bridges without resetting or inflating the count
+        // - Uncompleted, non-frozen active weekday strictly before today breaks the streak
         var currentStreak = 0
-        let anchorDay: Date?
-        if isCompletedToday {
-            anchorDay = today
-        } else if let yesterday = calendar.date(byAdding: .day, value: -1, to: today),
-                  yesterday >= startDay,
-                  validDates.contains(yesterday) {
-            anchorDay = yesterday
-        } else {
-            anchorDay = nil
-        }
-
-        if var cursor = anchorDay {
-            while cursor >= startDay && validDates.contains(cursor) {
-                currentStreak += 1
+        if today >= startDay {
+            var cursor = today
+            while cursor >= startDay {
+                if validDates.contains(cursor) {
+                    currentStreak += 1
+                } else if validFrozenDates.contains(cursor)
+                    || !WeekdayMask.isActive(date: cursor, in: mask, calendar: calendar)
+                    || calendar.isDate(cursor, inSameDayAs: today) {
+                    // Today still has time left, or day is frozen/rest -> bridge safely
+                } else {
+                    break
+                }
                 guard let prev = calendar.date(byAdding: .day, value: -1, to: cursor) else { break }
                 cursor = prev
             }
         }
 
-        // Longest consecutive streak across all valid completed days
-        let sortedDates = validDates.sorted()
+        // Walk forward from startDay...today for longest streak and completion rate
         var longestStreak = 0
         var run = 0
-        var previousDate: Date?
-        for day in sortedDates {
-            if let prev = previousDate,
-               let expectedNext = calendar.date(byAdding: .day, value: 1, to: prev),
-               calendar.isDate(day, inSameDayAs: expectedNext) {
-                run += 1
-            } else {
-                run = 1
+        var elapsedActiveNonFrozenDays = 0
+        var completedActiveDays = 0
+
+        if today >= startDay {
+            var cursor = startDay
+            while cursor <= today {
+                let completed = validDates.contains(cursor)
+                let frozen = validFrozenDates.contains(cursor)
+                let isActive = WeekdayMask.isActive(date: cursor, in: mask, calendar: calendar)
+
+                if completed {
+                    run += 1
+                    longestStreak = max(longestStreak, run)
+                    if isActive {
+                        completedActiveDays += 1
+                        elapsedActiveNonFrozenDays += 1
+                    }
+                } else if frozen || !isActive {
+                    // Bridge: preserves run without adding to streak or penalizing completion rate
+                } else {
+                    run = 0
+                    elapsedActiveNonFrozenDays += 1
+                }
+
+                guard let next = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
+                cursor = next
             }
-            longestStreak = max(longestStreak, run)
-            previousDate = day
         }
 
-        // Progress is based on current consecutive streak / goalDays (resets if a day is missed)
+        let completionRate: Double
+        if elapsedActiveNonFrozenDays > 0 {
+            completionRate = min(max(Double(completedActiveDays) / Double(elapsedActiveNonFrozenDays), 0.0), 1.0)
+        } else {
+            completionRate = validDates.isEmpty ? 0.0 : 1.0
+        }
+
+        // Progress is based on current consecutive streak / goalDays
         let progress: Double?
         let isComplete: Bool
         if let goalDays, goalDays > 0 {
@@ -761,20 +1024,37 @@ enum CountdownCalculator: Sendable {
             isComplete = false
         }
 
+        func makeStatus(for day: Date) -> StreakDayStatus {
+            let normalized = calendar.startOfDay(for: day)
+            return StreakDayStatus(
+                id: dayKey(for: normalized, calendar: calendar),
+                date: normalized,
+                isCompleted: validDates.contains(normalized),
+                isFrozen: validFrozenDates.contains(normalized),
+                isScheduledRestDay: !WeekdayMask.isActive(date: normalized, in: mask, calendar: calendar),
+                isToday: calendar.isDate(normalized, inSameDayAs: today),
+                isEditable: normalized >= startDay && normalized <= today
+            )
+        }
+
         // Last 7 days ending today for quick card visualization
         var recent: [StreakDayStatus] = []
         for offset in stride(from: -6, through: 0, by: 1) {
             if let day = calendar.date(byAdding: .day, value: offset, to: today) {
-                let normalized = calendar.startOfDay(for: day)
-                recent.append(
-                    StreakDayStatus(
-                        id: dayKey(for: normalized, calendar: calendar),
-                        date: normalized,
-                        isCompleted: validDates.contains(normalized),
-                        isToday: offset == 0,
-                        isEditable: normalized >= startDay && normalized <= today
-                    )
-                )
+                recent.append(makeStatus(for: day))
+            }
+        }
+
+        // 12-week (84-day) GitHub-style heatmap aligned to end on the Saturday of today's week
+        let todayWeekday = calendar.component(.weekday, from: today) // 1 = Sun ... 7 = Sat
+        let daysUntilSaturday = max(0, 7 - todayWeekday)
+        let gridEnd = calendar.date(byAdding: .day, value: daysUntilSaturday, to: today) ?? today
+        let gridStart = calendar.date(byAdding: .day, value: -83, to: gridEnd) ?? today
+        var heatmap: [StreakDayStatus] = []
+        heatmap.reserveCapacity(84)
+        for offset in 0..<84 {
+            if let day = calendar.date(byAdding: .day, value: offset, to: gridStart) {
+                heatmap.append(makeStatus(for: day))
             }
         }
 
@@ -783,13 +1063,19 @@ enum CountdownCalculator: Sendable {
             endDay: endDay,
             today: today,
             isCompletedToday: isCompletedToday,
+            isFrozenToday: isFrozenToday,
+            isTodayRestDay: isTodayRestDay,
             currentStreak: currentStreak,
             longestStreak: longestStreak,
             totalCompletedDays: validDates.count,
+            totalFrozenDays: validFrozenDates.count,
+            completionRate: completionRate,
+            activeWeekdaysMask: mask,
             goalDays: goalDays,
             progress: progress,
             isComplete: isComplete,
-            recentSevenDays: recent
+            recentSevenDays: recent,
+            heatmapDays: heatmap
         )
     }
 
@@ -930,15 +1216,22 @@ enum CountdownCalculator: Sendable {
                 progress = isComplete ? 1.0 : 0.0
             }
 
+            let monthDay = isComplete
+                ? (months: 0, days: 0)
+                : calendarMonthsAndDays(from: now, to: target, calendar: calendar)
+
             return CountdownSnapshot(
                 mode: .countdown,
                 isAllDay: item.isAllDay,
                 isComplete: isComplete,
                 isUpcomingStart: false,
                 hasGoal: true,
+                displayUnitStyle: item.displayUnitStyle,
                 effectiveStartDate: effectiveStart,
                 effectiveTargetDate: target,
                 primaryBreakdown: breakdown,
+                monthsComponent: monthDay.months,
+                daysAfterMonths: monthDay.days,
                 remainingToGoal: breakdown,
                 progress: progress,
                 elapsedDaysCount: 0,
@@ -954,15 +1247,19 @@ enum CountdownCalculator: Sendable {
                     let span = target.timeIntervalSince(effectiveStart)
                     return span > 0 ? max(1, Int(round(span / 86_400))) : nil
                 }
+                let monthDay = calendarMonthsAndDays(from: now, to: effectiveStart, calendar: calendar)
                 return CountdownSnapshot(
                     mode: .countup,
                     isAllDay: item.isAllDay,
                     isComplete: false,
                     isUpcomingStart: true,
                     hasGoal: hasGoal,
+                    displayUnitStyle: item.displayUnitStyle,
                     effectiveStartDate: effectiveStart,
                     effectiveTargetDate: effectiveTarget,
                     primaryBreakdown: CountdownDurationBreakdown(totalSeconds: untilStart),
+                    monthsComponent: monthDay.months,
+                    daysAfterMonths: monthDay.days,
                     remainingToGoal: effectiveTarget.map {
                         CountdownDurationBreakdown(totalSeconds: max(0, Int(ceil($0.timeIntervalSince(now)))))
                     },
@@ -988,6 +1285,8 @@ enum CountdownCalculator: Sendable {
                     ? min(max(elapsedInterval / totalSpan, 0.0), 1.0)
                     : (isComplete ? 1.0 : 0.0)
                 let goalDays = totalSpan > 0 ? max(1, Int(round(totalSpan / 86_400))) : nil
+                let elapsedEnd = isComplete ? target : now
+                let monthDay = calendarMonthsAndDays(from: effectiveStart, to: elapsedEnd, calendar: calendar)
 
                 return CountdownSnapshot(
                     mode: .countup,
@@ -995,9 +1294,12 @@ enum CountdownCalculator: Sendable {
                     isComplete: isComplete,
                     isUpcomingStart: false,
                     hasGoal: true,
+                    displayUnitStyle: item.displayUnitStyle,
                     effectiveStartDate: effectiveStart,
                     effectiveTargetDate: target,
                     primaryBreakdown: CountdownDurationBreakdown(totalSeconds: clampedElapsedSeconds),
+                    monthsComponent: monthDay.months,
+                    daysAfterMonths: monthDay.days,
                     remainingToGoal: remainingBreakdown,
                     progress: progress,
                     elapsedDaysCount: elapsedDays,
@@ -1005,15 +1307,19 @@ enum CountdownCalculator: Sendable {
                     streak: nil
                 )
             } else {
+                let monthDay = calendarMonthsAndDays(from: effectiveStart, to: now, calendar: calendar)
                 return CountdownSnapshot(
                     mode: .countup,
                     isAllDay: item.isAllDay,
                     isComplete: false,
                     isUpcomingStart: false,
                     hasGoal: false,
+                    displayUnitStyle: item.displayUnitStyle,
                     effectiveStartDate: effectiveStart,
                     effectiveTargetDate: nil,
                     primaryBreakdown: CountdownDurationBreakdown(totalSeconds: elapsedSeconds),
+                    monthsComponent: monthDay.months,
+                    daysAfterMonths: monthDay.days,
                     remainingToGoal: nil,
                     progress: nil,
                     elapsedDaysCount: elapsedDays,
@@ -1031,9 +1337,12 @@ enum CountdownCalculator: Sendable {
                 isComplete: streakSnap.isComplete,
                 isUpcomingStart: streakSnap.today < streakSnap.startDay,
                 hasGoal: streakSnap.goalDays != nil,
+                displayUnitStyle: .auto,
                 effectiveStartDate: streakSnap.startDay,
                 effectiveTargetDate: streakSnap.endDay,
                 primaryBreakdown: CountdownDurationBreakdown(totalSeconds: totalSeconds),
+                monthsComponent: 0,
+                daysAfterMonths: streakSnap.currentStreak,
                 remainingToGoal: streakSnap.goalDays.map { goal in
                     CountdownDurationBreakdown(totalSeconds: max(0, goal - streakSnap.currentStreak) * 86_400)
                 },
@@ -1043,6 +1352,16 @@ enum CountdownCalculator: Sendable {
                 streak: streakSnap
             )
         }
+    }
+
+    nonisolated static func calendarMonthsAndDays(
+        from start: Date,
+        to end: Date,
+        calendar: Calendar = .current
+    ) -> (months: Int, days: Int) {
+        guard end > start else { return (0, 0) }
+        let comps = calendar.dateComponents([.month, .day], from: start, to: end)
+        return (max(0, comps.month ?? 0), max(0, comps.day ?? 0))
     }
 
     // MARK: - Alerts
@@ -1121,6 +1440,66 @@ enum CountdownCalculator: Sendable {
             title: displayTitle,
             body: "Don't forget to check in today to keep your \(displayTitle) streak going!"
         )
+    }
+
+    /// Computes up to `maxDays` smart upcoming streak reminders, automatically skipping:
+    /// - today once already checked in or frozen
+    /// - scheduled rest days (not in `activeWeekdaysMask`)
+    /// - days before `startDay` or past `endDay`
+    /// - fire dates already in the past
+    nonisolated static func upcomingStreakReminders(
+        for item: CountdownItemValue,
+        at now: Date,
+        maxDays: Int = 7,
+        calendar: Calendar = .current
+    ) -> [ScheduledAlert] {
+        guard item.mode == .streak && item.alertsEnabled, maxDays > 0 else { return [] }
+        let snap = streakSnapshot(for: item, at: now, calendar: calendar)
+        guard !snap.isComplete else { return [] }
+
+        let hour = TallyMath.clamp(item.dailyReminderHour, min: 0, max: 23)
+        let minute = TallyMath.clamp(item.dailyReminderMinute, min: 0, max: 59)
+        let mask = WeekdayMask.normalized(item.activeWeekdaysMask)
+        let completedKeys = Set(item.completedDayKeys)
+        let frozenKeys = Set(item.frozenDayKeys)
+        let displayTitle = item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Tally: Count"
+            : item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var alerts: [ScheduledAlert] = []
+        let today = calendar.startOfDay(for: now)
+        let scanHorizon = max(14, maxDays * 3)
+
+        for offset in 0..<scanHorizon {
+            guard alerts.count < maxDays else { break }
+            guard let candidateDay = calendar.date(byAdding: .day, value: offset, to: today) else { continue }
+            let normalizedDay = calendar.startOfDay(for: candidateDay)
+
+            if normalizedDay < snap.startDay { continue }
+            if let endDay = snap.endDay, normalizedDay > endDay { break }
+            if !WeekdayMask.isActive(date: normalizedDay, in: mask, calendar: calendar) { continue }
+
+            let key = dayKey(for: normalizedDay, calendar: calendar)
+            if completedKeys.contains(key) || frozenKeys.contains(key) { continue }
+
+            var comps = calendar.dateComponents([.year, .month, .day], from: normalizedDay)
+            comps.hour = hour
+            comps.minute = minute
+            comps.second = 0
+            guard let fireDate = calendar.date(from: comps), fireDate > now else { continue }
+
+            alerts.append(
+                ScheduledAlert(
+                    identifier: streakReminderIdentifier(for: item.id, dayKey: key),
+                    kind: .dailyReminder,
+                    fireDate: fireDate,
+                    title: displayTitle,
+                    body: "Don't forget to check in today to keep your \(displayTitle) streak going!"
+                )
+            )
+        }
+
+        return alerts
     }
 
     nonisolated static func formatLeadTime(minutes: Int) -> String {

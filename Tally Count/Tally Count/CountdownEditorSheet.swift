@@ -37,10 +37,12 @@ struct CountdownEditorSheet: View {
     @State private var dailyReminderTime: Date = Calendar.current.date(bySettingHour: 20, minute: 0, second: 0, of: Date()) ?? Date()
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
 
-    // Appearance
+    // Appearance & Display
     @State private var selectedColor: CountdownThemeColor = .blue
     @State private var selectedSymbol: String = CountdownIconCatalog.defaultIcon
     @State private var showingMoreIconsSheet: Bool = false
+    @State private var displayUnitStyle: DisplayUnitStyle = .auto
+    @State private var activeWeekdaysMask: Int = WeekdayMask.allDays
 
     @State private var saveErrorMessage: String?
 
@@ -162,6 +164,33 @@ struct CountdownEditorSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if editingItem == nil {
+                    Section("Quick-Start Templates") {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(CountdownTemplateCatalog.all) { template in
+                                    Button {
+                                        applyTemplate(template)
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Text(template.icon)
+                                                .font(.subheadline)
+                                            Text(template.label)
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .background(template.color.color.opacity(0.14), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+
                 Section("Name & Style") {
                     TextField(namePlaceholder, text: $title)
                     TextField("Notes (Optional)", text: $notes)
@@ -270,6 +299,12 @@ struct CountdownEditorSheet: View {
 
                     if mode != .streak {
                         Toggle("All Day (Date Only)", isOn: $isAllDay)
+
+                        Picker("Display Units", selection: $displayUnitStyle) {
+                            ForEach(DisplayUnitStyle.allCases) { style in
+                                Text(style.displayName).tag(style)
+                            }
+                        }
                     }
                 }
 
@@ -416,6 +451,44 @@ struct CountdownEditorSheet: View {
                     : "Open-ended daily streak. Check in every day and backfill missed past days anytime.")
             ) {
                 DatePicker("Start Date", selection: $startDate, displayedComponents: [.date])
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("Active Days")
+                        Spacer()
+                        Text(WeekdayMask.summaryLabel(for: activeWeekdaysMask))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(selectedColor.color)
+                    }
+
+                    HStack(spacing: 6) {
+                        weekdayPresetChip("Every Day", mask: WeekdayMask.allDays)
+                        weekdayPresetChip("Weekdays", mask: WeekdayMask.weekdays)
+                        weekdayPresetChip("Weekends", mask: WeekdayMask.weekends)
+                    }
+
+                    HStack(spacing: 6) {
+                        ForEach(WeekdayMask.orderedWeekdays, id: \.weekday) { day in
+                            let isActive = WeekdayMask.isActive(weekday: day.weekday, in: activeWeekdaysMask)
+                            Button {
+                                activeWeekdaysMask = WeekdayMask.toggling(weekday: day.weekday, in: activeWeekdaysMask)
+                            } label: {
+                                Text(day.narrow)
+                                    .font(.caption.bold())
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 32)
+                                    .background(
+                                        isActive ? selectedColor.color : Color(.tertiarySystemFill),
+                                        in: Circle()
+                                    )
+                                    .foregroundStyle(isActive ? Color.white : Color.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(day.short), \(isActive ? "Active" : "Rest day")")
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
 
                 Toggle("Set End Goal (Optional)", isOn: $hasGoalTarget)
                     .onChange(of: hasGoalTarget) { _, enabled in
@@ -631,6 +704,8 @@ struct CountdownEditorSheet: View {
         alertAtCompletion = item.alertAtCompletion
         selectedColor = item.colorTheme
         selectedSymbol = item.symbolName
+        displayUnitStyle = item.displayUnitStyle
+        activeWeekdaysMask = WeekdayMask.normalized(item.activeWeekdaysMask)
         dailyReminderTime = Calendar.current.date(
             bySettingHour: item.dailyReminderHour,
             minute: item.dailyReminderMinute,
@@ -693,6 +768,8 @@ struct CountdownEditorSheet: View {
             existing.dailyReminderMinute = finalReminderMinute
             existing.colorTheme = selectedColor
             existing.symbolName = selectedSymbol
+            existing.displayUnitStyle = (mode == .streak) ? .auto : displayUnitStyle
+            existing.activeWeekdaysMask = WeekdayMask.normalized(activeWeekdaysMask)
             savedItem = existing
         } else {
             let newItem = CountdownItem(
@@ -709,6 +786,9 @@ struct CountdownEditorSheet: View {
                 alertAtCompletion: alertAtCompletion,
                 alertLeadMinutes: finalLeadMinutes,
                 completedDayKeys: [],
+                frozenDayKeys: [],
+                activeWeekdaysMask: WeekdayMask.normalized(activeWeekdaysMask),
+                displayUnitStyle: (mode == .streak) ? .auto : displayUnitStyle,
                 dailyReminderHour: finalReminderHour,
                 dailyReminderMinute: finalReminderMinute,
                 colorTheme: selectedColor,
@@ -723,7 +803,58 @@ struct CountdownEditorSheet: View {
             return
         }
 
+        TallyCountWidgetStore.reloadControls()
         await NotificationScheduler.shared.syncNotifications(for: savedItem, now: now)
+        #if canImport(ActivityKit)
+        await LiveActivityManager.shared.updateIfActive(for: savedItem, now: now)
+        #endif
         dismiss()
+    }
+
+    private func weekdayPresetChip(_ title: String, mask: Int) -> some View {
+        let isSelected = WeekdayMask.normalized(activeWeekdaysMask) == mask
+        return Button {
+            activeWeekdaysMask = mask
+        } label: {
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(isSelected ? selectedColor.color.opacity(0.2) : Color(.tertiarySystemFill), in: Capsule())
+                .foregroundStyle(isSelected ? selectedColor.color : .secondary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func applyTemplate(_ template: CountdownTemplate) {
+        let now = Date()
+        title = template.title
+        selectedSymbol = template.icon
+        selectedColor = template.color
+        mode = template.mode
+        isAllDay = template.isAllDay
+        hasGoalTarget = template.hasGoalTarget
+        repeatRule = template.repeatRule
+        activeWeekdaysMask = template.activeWeekdaysMask
+        displayUnitStyle = template.displayUnitStyle
+        alertsEnabled = template.alertsEnabled
+        alertAtCompletion = template.alertAtCompletion
+        leadPreset = AlertLeadPreset.from(minutes: template.alertLeadMinutes)
+        startDate = now
+        useDurationPicker = template.hasGoalTarget
+        durationAmountText = String(template.durationDays)
+        durationUnit = .days
+        targetDate = CountdownCalculator.addDuration(
+            amount: template.durationDays,
+            unit: .days,
+            to: now,
+            isAllDay: template.isAllDay
+        )
+        dailyReminderTime = Calendar.current.date(
+            bySettingHour: template.dailyReminderHour,
+            minute: template.dailyReminderMinute,
+            second: 0,
+            of: now
+        ) ?? now
     }
 }

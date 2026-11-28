@@ -9,8 +9,13 @@ struct CountdownDetailView: View {
     @Bindable var item: CountdownItem
 
     @State private var showingEditor = false
+    @State private var showingShareSheet = false
     @State private var showingDeleteConfirmation = false
     @State private var showingRestartConfirmation = false
+    @State private var isLiveActivityActive = false
+    @State private var liveActivityErrorMessage: String?
+    @State private var celebrationTrigger = 0
+    @State private var didCelebrateCompletion = false
     @State private var saveErrorMessage: String?
 
     var body: some View {
@@ -24,14 +29,22 @@ struct CountdownDetailView: View {
                     if let streak = snap.streak {
                         streakHeroCard(streak: streak, isUpcoming: snap.isUpcomingStart, now: now, themeColor: themeColor)
 
+                        StreakHeatmapView(streak: streak, tintColor: themeColor)
+
                         StreakCalendarView(
                             startDay: streak.startDay,
                             today: streak.today,
                             completedDayKeys: item.completedDayKeys,
-                            tintColor: themeColor
-                        ) { tappedDay in
-                            toggleStreakDay(tappedDay, now: now)
-                        }
+                            frozenDayKeys: item.frozenDayKeys,
+                            activeWeekdaysMask: item.activeWeekdaysMask,
+                            tintColor: themeColor,
+                            onToggleDay: { tappedDay in
+                                toggleStreakDay(tappedDay, now: now)
+                            },
+                            onToggleFreezeDay: { tappedDay in
+                                toggleFreezeDay(tappedDay, now: now)
+                            }
+                        )
 
                         streakDailyReminderCard(themeColor: themeColor, now: now)
                     } else {
@@ -63,17 +76,43 @@ struct CountdownDetailView: View {
                 .padding()
             }
         }
+        .overlay {
+            CelebrationBurstView(trigger: celebrationTrigger, tintColor: item.colorTheme.color)
+        }
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            refreshLiveActivityStatus()
+            if !didCelebrateCompletion && item.snapshot(at: Date()).isComplete {
+                didCelebrateCompletion = true
+                celebrationTrigger += 1
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button("Edit") {
-                    showingEditor = true
+                HStack(spacing: 12) {
+                    Button {
+                        showingShareSheet = true
+                    } label: {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                    }
+
+                    Button("Edit") {
+                        showingEditor = true
+                    }
                 }
             }
         }
-        .sheet(isPresented: $showingEditor) {
+        .sheet(isPresented: $showingEditor, onDismiss: refreshLiveActivityStatus) {
             CountdownEditorSheet(editingItem: item)
+        }
+        .sheet(isPresented: $showingShareSheet) {
+            ShareCardPreviewSheet(
+                title: item.title,
+                symbolName: item.symbolName,
+                themeColor: item.colorTheme.color,
+                snap: item.snapshot(at: Date())
+            )
         }
         .alert("Restart Cycle?", isPresented: $showingRestartConfirmation) {
             Button("Restart") {
@@ -82,14 +121,18 @@ struct CountdownDetailView: View {
                     saveErrorMessage = error
                     return
                 }
+                TallyCountWidgetStore.reloadControls()
                 Task {
                     await NotificationScheduler.shared.syncNotifications(for: item)
+                    #if canImport(ActivityKit)
+                    await LiveActivityManager.shared.updateIfActive(for: item)
+                    #endif
                 }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(item.mode == .streak
-                ? "This clears logged check-in days for \"\(item.title)\" and starts a fresh streak from today."
+                ? "This clears logged check-in and freeze days for \"\(item.title)\" and starts a fresh streak from today."
                 : "This resets \"\(item.title)\" starting from now and reschedules any enabled alerts.")
         }
         .alert("Delete Timer?", isPresented: $showingDeleteConfirmation) {
@@ -101,11 +144,26 @@ struct CountdownDetailView: View {
                     return
                 }
                 NotificationScheduler.shared.cancelNotifications(for: itemID)
+                TallyCountWidgetStore.reloadControls()
+                #if canImport(ActivityKit)
+                Task { await LiveActivityManager.shared.end(for: itemID) }
+                #endif
                 dismiss()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This permanently deletes \"\(item.title)\" and cancels any scheduled alerts.")
+        }
+        .alert(
+            "Live Activity Unavailable",
+            isPresented: Binding(
+                get: { liveActivityErrorMessage != nil },
+                set: { if !$0 { liveActivityErrorMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) { liveActivityErrorMessage = nil }
+        } message: {
+            Text(liveActivityErrorMessage ?? "")
         }
         .alert(
             "Could Not Save",
@@ -140,7 +198,11 @@ struct CountdownDetailView: View {
                         ? "Goal reached!"
                         : (isUpcoming
                             ? "Starts \(streak.startDay.formatted(date: .abbreviated, time: .omitted))"
-                            : (streak.isCompletedToday ? "Checked in today" : "Waiting for today's check-in")))
+                            : (streak.isCompletedToday
+                                ? "Checked in today"
+                                : (streak.isFrozenToday
+                                    ? "Frozen today — streak protected"
+                                    : (streak.isTodayRestDay ? "Scheduled rest day (optional bonus)" : "Waiting for today's check-in")))))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -157,21 +219,38 @@ struct CountdownDetailView: View {
                 }
             }
 
-            Button {
-                toggleStreakDay(now, now: now)
-            } label: {
-                Label(
-                    streak.isCompletedToday ? "Completed Today" : "Mark Today Complete",
-                    systemImage: streak.isCompletedToday ? "checkmark.circle.fill" : "circle"
-                )
-                .font(.headline)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
+            HStack(spacing: 10) {
+                Button {
+                    toggleStreakDay(now, now: now)
+                } label: {
+                    Label(
+                        streak.isCompletedToday ? "Completed Today" : "Mark Today Complete",
+                        systemImage: streak.isCompletedToday ? "checkmark.circle.fill" : "circle"
+                    )
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(streak.isCompletedToday ? .green : themeColor)
+                .disabled(isUpcoming)
+                .sensoryFeedback(.success, trigger: streak.isCompletedToday)
+
+                Button {
+                    toggleFreezeDay(now, now: now)
+                } label: {
+                    Label(
+                        streak.isFrozenToday ? "Frozen" : "Freeze",
+                        systemImage: "snowflake"
+                    )
+                    .font(.subheadline.bold())
+                    .padding(.vertical, 10)
+                }
+                .buttonStyle(.bordered)
+                .tint(streak.isFrozenToday ? .cyan : .secondary)
+                .disabled(isUpcoming)
+                .accessibilityLabel(streak.isFrozenToday ? "Remove today's freeze day" : "Freeze today to protect streak")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(streak.isCompletedToday ? .green : themeColor)
-            .disabled(isUpcoming)
-            .sensoryFeedback(.success, trigger: streak.isCompletedToday)
 
             HStack(spacing: 8) {
                 TimeUnitTile(value: streak.currentStreak, label: "Current", tint: themeColor)
@@ -267,12 +346,39 @@ struct CountdownDetailView: View {
                 }
             }
 
-            HStack(spacing: 8) {
-                TimeUnitTile(value: snap.primaryBreakdown.days, label: "Days", tint: themeColor)
-                TimeUnitTile(value: snap.primaryBreakdown.hours, label: "Hrs", tint: themeColor)
-                TimeUnitTile(value: snap.primaryBreakdown.minutes, label: "Min", tint: themeColor)
-                TimeUnitTile(value: snap.primaryBreakdown.seconds, label: "Sec", tint: themeColor)
+            Button {
+                cycleDisplayUnit()
+            } label: {
+                VStack(spacing: 10) {
+                    if item.displayUnitStyle == .auto {
+                        HStack(spacing: 8) {
+                            TimeUnitTile(value: snap.primaryBreakdown.days, label: "Days", tint: themeColor)
+                            TimeUnitTile(value: snap.primaryBreakdown.hours, label: "Hrs", tint: themeColor)
+                            TimeUnitTile(value: snap.primaryBreakdown.minutes, label: "Min", tint: themeColor)
+                            TimeUnitTile(value: snap.primaryBreakdown.seconds, label: "Sec", tint: themeColor)
+                        }
+                    } else {
+                        Text(snap.primaryHeadline)
+                            .font(.system(.largeTitle, design: .rounded).weight(.heavy))
+                            .monospacedDigit()
+                            .foregroundStyle(snap.isComplete ? Color.green : Color.primary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 16)
+                            .background(themeColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                    }
+
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.caption2)
+                        Text("Units: \(item.displayUnitStyle.displayName) • Tap to switch")
+                            .font(.caption2.weight(.medium))
+                    }
+                    .foregroundStyle(.secondary)
+                }
             }
+            .buttonStyle(.plain)
+            .sensoryFeedback(.selection, trigger: item.displayUnitRaw)
+            .accessibilityHint("Tap to cycle time display units")
 
             if let progress = snap.progress {
                 VStack(spacing: 6) {
@@ -323,7 +429,9 @@ struct CountdownDetailView: View {
                 DetailRow(label: "End Goal", value: "Open-Ended")
             }
 
-            if item.mode != .streak {
+            if item.mode == .streak {
+                DetailRow(label: "Active Days", value: WeekdayMask.summaryLabel(for: item.activeWeekdaysMask))
+            } else {
                 DetailRow(
                     label: "Repeat",
                     value: item.repeatRule == .customDays
@@ -410,6 +518,24 @@ struct CountdownDetailView: View {
 
     private func actionButtons(snap: CountdownSnapshot, themeColor: Color) -> some View {
         VStack(spacing: 10) {
+            #if canImport(ActivityKit)
+            if item.mode != .streak {
+                Button {
+                    toggleLiveActivity()
+                } label: {
+                    Label(
+                        isLiveActivityActive ? "Stop Live Activity" : "Pin to Dynamic Island & Lock Screen",
+                        systemImage: isLiveActivityActive ? "livephoto.slash" : "platter.filled.top.iphone"
+                    )
+                    .font(.subheadline.bold())
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(isLiveActivityActive ? .secondary : themeColor)
+            }
+            #endif
+
             if snap.isComplete || item.mode == .countup || item.mode == .streak {
                 Button {
                     showingRestartConfirmation = true
@@ -439,14 +565,69 @@ struct CountdownDetailView: View {
     }
 
     private func toggleStreakDay(_ day: Date, now: Date) {
+        let wasCompleted = item.isCompleted(on: day)
         guard item.toggleCompletion(on: day, now: now) else { return }
         if let error = context.saveReportingError() {
             saveErrorMessage = error
             return
         }
+        TallyCountWidgetStore.reloadControls()
+        if !wasCompleted {
+            let snap = item.streakSnapshot(at: now)
+            let milestones: Set<Int> = [7, 14, 30, 50, 100]
+            if snap.isComplete || milestones.contains(snap.currentStreak) {
+                celebrationTrigger += 1
+            }
+        }
         Task {
             await NotificationScheduler.shared.syncNotifications(for: item, now: now)
         }
+    }
+
+    private func toggleFreezeDay(_ day: Date, now: Date) {
+        guard item.toggleFreeze(on: day, now: now) else { return }
+        if let error = context.saveReportingError() {
+            saveErrorMessage = error
+            return
+        }
+        TallyCountWidgetStore.reloadControls()
+        Task {
+            await NotificationScheduler.shared.syncNotifications(for: item, now: now)
+        }
+    }
+
+    private func cycleDisplayUnit() {
+        item.displayUnitStyle = item.displayUnitStyle.nextStyle
+        if let error = context.saveReportingError() {
+            saveErrorMessage = error
+            return
+        }
+        #if canImport(ActivityKit)
+        Task {
+            await LiveActivityManager.shared.updateIfActive(for: item)
+        }
+        #endif
+    }
+
+    private func refreshLiveActivityStatus() {
+        #if canImport(ActivityKit)
+        isLiveActivityActive = LiveActivityManager.shared.isActive(for: item.id)
+        #endif
+    }
+
+    private func toggleLiveActivity() {
+        #if canImport(ActivityKit)
+        Task {
+            if isLiveActivityActive {
+                await LiveActivityManager.shared.end(for: item.id)
+            } else {
+                if let error = await LiveActivityManager.shared.start(for: item) {
+                    liveActivityErrorMessage = error
+                }
+            }
+            refreshLiveActivityStatus()
+        }
+        #endif
     }
 
     private func statusSubtitle(for snap: CountdownSnapshot) -> String {
@@ -514,5 +695,62 @@ private struct DetailRow: View {
                 .multilineTextAlignment(.trailing)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct ShareCardPreviewSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let title: String
+    let symbolName: String
+    let themeColor: Color
+    let snap: CountdownSnapshot
+
+    @State private var renderedImage: Image?
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 20) {
+                ShareableTimerCardView(
+                    title: title,
+                    symbolName: symbolName,
+                    themeColor: themeColor,
+                    snap: snap
+                )
+                .shadow(color: themeColor.opacity(0.28), radius: 16, y: 8)
+
+                if let renderedImage {
+                    ShareLink(
+                        item: renderedImage,
+                        preview: SharePreview("\(title) — \(snap.primaryHeadline)", image: renderedImage)
+                    ) {
+                        Label("Share Milestone Card", systemImage: "square.and.arrow.up")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(themeColor)
+                    .padding(.horizontal)
+                }
+            }
+            .padding()
+            .navigationTitle("Share Card")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .onAppear {
+                renderedImage = TimerCardImageRenderer.renderImage(
+                    title: title,
+                    symbolName: symbolName,
+                    themeColor: themeColor,
+                    snap: snap
+                )
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

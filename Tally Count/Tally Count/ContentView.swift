@@ -28,6 +28,7 @@ struct ContentView: View {
 
     @State private var navigationPath: [CountdownItem] = []
     @State private var pendingItemID: UUID?
+    @State private var searchText: String = ""
     @State private var selectedFilter: CountdownFilter = .all
     @State private var selectedSort: CountdownSort = .soonest
     @State private var showingNewEditor = false
@@ -86,6 +87,7 @@ struct ContentView: View {
                 }
             }
             .navigationTitle("Tally: Count")
+            .searchable(text: $searchText, prompt: "Search timers & streaks")
             .navigationDestination(for: CountdownItem.self) { item in
                 CountdownDetailView(item: item)
             }
@@ -256,6 +258,7 @@ struct ContentView: View {
             .contextMenu {
                 if item.mode == .streak {
                     let completedToday = item.isCompleted(on: now)
+                    let frozenToday = item.isFrozen(on: now)
                     Button {
                         toggleStreakToday(item, now: now)
                     } label: {
@@ -264,6 +267,33 @@ struct ContentView: View {
                             systemImage: completedToday ? "xmark.circle" : "checkmark.circle.fill"
                         )
                     }
+
+                    Button {
+                        toggleFreezeToday(item, now: now)
+                    } label: {
+                        Label(
+                            frozenToday ? "Remove Today's Freeze" : "Freeze Today (Rest)",
+                            systemImage: "snowflake"
+                        )
+                    }
+                } else {
+                    #if canImport(ActivityKit)
+                    let liveActive = LiveActivityManager.shared.isActive(for: item.id)
+                    Button {
+                        Task {
+                            if liveActive {
+                                await LiveActivityManager.shared.end(for: item.id)
+                            } else {
+                                _ = await LiveActivityManager.shared.start(for: item, now: now)
+                            }
+                        }
+                    } label: {
+                        Label(
+                            liveActive ? "Stop Live Activity" : "Pin Live Activity",
+                            systemImage: liveActive ? "livephoto.slash" : "platter.filled.top.iphone"
+                        )
+                    }
+                    #endif
                 }
 
                 Button {
@@ -296,7 +326,13 @@ struct ContentView: View {
     }
 
     private func filteredAndSortedItems(at now: Date) -> [CountdownItem] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let filtered = items.filter { item in
+            let matchesSearch = query.isEmpty
+                || item.title.localizedCaseInsensitiveContains(query)
+                || item.notes.localizedCaseInsensitiveContains(query)
+            guard matchesSearch else { return false }
+
             switch selectedFilter {
             case .all:
                 return true
@@ -340,6 +376,19 @@ struct ContentView: View {
             saveErrorMessage = error
             return
         }
+        TallyCountWidgetStore.reloadControls()
+        Task {
+            await NotificationScheduler.shared.syncNotifications(for: item, now: now)
+        }
+    }
+
+    private func toggleFreezeToday(_ item: CountdownItem, now: Date) {
+        guard item.toggleFreeze(on: now, now: now) else { return }
+        if let error = context.saveReportingError() {
+            saveErrorMessage = error
+            return
+        }
+        TallyCountWidgetStore.reloadControls()
         Task {
             await NotificationScheduler.shared.syncNotifications(for: item, now: now)
         }
@@ -358,8 +407,12 @@ struct ContentView: View {
             saveErrorMessage = error
             return
         }
+        TallyCountWidgetStore.reloadControls()
         Task {
             await NotificationScheduler.shared.syncNotifications(for: item)
+            #if canImport(ActivityKit)
+            await LiveActivityManager.shared.updateIfActive(for: item)
+            #endif
         }
     }
 
@@ -371,6 +424,10 @@ struct ContentView: View {
             return
         }
         NotificationScheduler.shared.cancelNotifications(for: itemID)
+        TallyCountWidgetStore.reloadControls()
+        #if canImport(ActivityKit)
+        Task { await LiveActivityManager.shared.end(for: itemID) }
+        #endif
     }
 
     private func rolloverAndSyncNotifications() async {
@@ -387,5 +444,8 @@ struct ContentView: View {
             }
         }
         await NotificationScheduler.shared.syncAll(items: items, now: now)
+        #if canImport(ActivityKit)
+        await LiveActivityManager.shared.reconcile(with: items, now: now)
+        #endif
     }
 }

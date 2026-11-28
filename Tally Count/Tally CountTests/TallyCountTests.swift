@@ -31,6 +31,11 @@ private final class MockNotificationClient: NotificationCenterClient {
 
     func removePendingNotificationRequests(withIdentifiers identifiers: [String]) {
         removedIdentifiers.append(identifiers)
+        addedRequests.removeAll { identifiers.contains($0.identifier) }
+    }
+
+    func pendingNotificationIdentifiers() async -> [String] {
+        addedRequests.map(\.identifier)
     }
 }
 
@@ -350,6 +355,165 @@ struct CountdownCalculatorTests {
 
         #expect(TallyCountDeepLink.parse(URL(string: "https://example.com")!) == nil)
     }
+
+    @Test("WeekdayMask and flexible streaks bridge scheduled rest days and manual freeze days cleanly")
+    func flexibleStreakSchedulesAndFreezeDays() {
+        // WeekdayMask guards against clearing the last active day
+        let onlyMonday = 1 << 1
+        #expect(WeekdayMask.toggling(weekday: 2, in: onlyMonday) == onlyMonday)
+        #expect(WeekdayMask.summaryLabel(for: WeekdayMask.weekdays) == "Weekdays")
+        #expect(WeekdayMask.summaryLabel(for: WeekdayMask.allDays) == "Every Day")
+
+        // Nov 2, 2026 is a Monday; Nov 7-8 are Sat/Sun; Nov 9 is Monday; Nov 10 is Tuesday; Nov 11 is Wednesday
+        let start = makeUTCDate(year: 2026, month: 11, day: 2)
+        let wedNov11 = makeUTCDate(year: 2026, month: 11, day: 11, hour: 15, minute: 0)
+
+        // Mon-Fri schedule: completed Mon(2), Tue(3), Wed(4), Thu(5), Fri(6), FROZEN Mon(9), completed Tue(10), Wed(11)
+        // Sat(7) & Sun(8) are scheduled rest days; Mon(9) is manually frozen -> continuous 7-day streak!
+        let item = CountdownItemValue(
+            id: UUID(),
+            title: "Weekday Workout",
+            mode: .streak,
+            startDate: start,
+            targetDate: start,
+            hasTargetDate: false,
+            isAllDay: true,
+            repeatRule: .none,
+            customRepeatDays: 7,
+            alertsEnabled: true,
+            alertAtCompletion: false,
+            alertLeadMinutes: 0,
+            completedDayKeys: ["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05", "2026-11-06", "2026-11-10", "2026-11-11"],
+            frozenDayKeys: ["2026-11-09"],
+            activeWeekdaysMask: WeekdayMask.weekdays,
+            dailyReminderHour: 18,
+            dailyReminderMinute: 0
+        )
+
+        let snap = CountdownCalculator.streakSnapshot(for: item, at: wedNov11, calendar: utcCalendar)
+        #expect(snap.currentStreak == 7)
+        #expect(snap.longestStreak == 7)
+        #expect(snap.totalCompletedDays == 7)
+        #expect(snap.totalFrozenDays == 1)
+        #expect(snap.completionRate == 1.0) // 7 completed / 7 active non-frozen weekdays
+        #expect(snap.heatmapDays.count == 84)
+
+        // Bonus check-in on a Saturday rest day increments streak to 8!
+        let bonusItem = CountdownItemValue(
+            id: item.id,
+            title: item.title,
+            mode: .streak,
+            startDate: start,
+            targetDate: start,
+            hasTargetDate: false,
+            isAllDay: true,
+            repeatRule: .none,
+            customRepeatDays: 7,
+            alertsEnabled: true,
+            alertAtCompletion: false,
+            alertLeadMinutes: 0,
+            completedDayKeys: item.completedDayKeys + ["2026-11-07"],
+            frozenDayKeys: item.frozenDayKeys,
+            activeWeekdaysMask: WeekdayMask.weekdays,
+            dailyReminderHour: 18,
+            dailyReminderMinute: 0
+        )
+        let bonusSnap = CountdownCalculator.streakSnapshot(for: bonusItem, at: wedNov11, calendar: utcCalendar)
+        #expect(bonusSnap.currentStreak == 8)
+
+        // Removing the freeze on Mon(9) breaks the streak -> only Tue(10) + Wed(11) = 2
+        let unfreezedItem = CountdownItemValue(
+            id: item.id,
+            title: item.title,
+            mode: .streak,
+            startDate: start,
+            targetDate: start,
+            hasTargetDate: false,
+            isAllDay: true,
+            repeatRule: .none,
+            customRepeatDays: 7,
+            alertsEnabled: true,
+            alertAtCompletion: false,
+            alertLeadMinutes: 0,
+            completedDayKeys: item.completedDayKeys,
+            frozenDayKeys: [],
+            activeWeekdaysMask: WeekdayMask.weekdays,
+            dailyReminderHour: 18,
+            dailyReminderMinute: 0
+        )
+        let brokenSnap = CountdownCalculator.streakSnapshot(for: unfreezedItem, at: wedNov11, calendar: utcCalendar)
+        #expect(brokenSnap.currentStreak == 2)
+        #expect(brokenSnap.longestStreak == 5)
+        #expect(brokenSnap.completionRate == 7.0 / 8.0)
+    }
+
+    @Test("DisplayUnitStyle formats countdowns cleanly across Auto, Days, Weeks, Months, and Hours")
+    func displayUnitFormatting() {
+        let start = makeUTCDate(year: 2026, month: 1, day: 1, hour: 0, minute: 0)
+        let target = makeUTCDate(year: 2026, month: 2, day: 15, hour: 12, minute: 0) // 1mo 14d, 45d 12h = 1092h
+
+        func makeSnap(_ style: DisplayUnitStyle) -> CountdownSnapshot {
+            let value = CountdownItemValue(
+                id: UUID(),
+                title: "Trip",
+                mode: .countdown,
+                startDate: start,
+                targetDate: target,
+                hasTargetDate: true,
+                isAllDay: false,
+                repeatRule: .none,
+                customRepeatDays: 7,
+                alertsEnabled: false,
+                alertAtCompletion: false,
+                alertLeadMinutes: 0,
+                displayUnitStyle: style
+            )
+            return CountdownCalculator.snapshot(for: value, at: start, calendar: utcCalendar)
+        }
+
+        #expect(makeSnap(.auto).primaryHeadline == "45d 12h 0m")
+        #expect(makeSnap(.daysOnly).primaryHeadline == "45 Days")
+        #expect(makeSnap(.weeksAndDays).primaryHeadline == "6w 3d")
+        #expect(makeSnap(.monthsAndDays).primaryHeadline == "1mo 14d")
+        #expect(makeSnap(.totalHours).primaryHeadline == "1092 Hours")
+        #expect(DisplayUnitStyle.auto.nextStyle == .daysOnly)
+        #expect(DisplayUnitStyle.totalHours.nextStyle == .auto)
+    }
+
+    @Test("Smart upcoming streak reminders skip completed today, frozen days, and scheduled rest days")
+    func smartStreakRemindersSkipCheckedInAndRestDays() {
+        // Friday Nov 6, 2026 at 10:00 UTC (reminder at 18:00)
+        let friMorning = makeUTCDate(year: 2026, month: 11, day: 6, hour: 10, minute: 0)
+        let start = makeUTCDate(year: 2026, month: 11, day: 2)
+
+        // Already checked in today (Fri Nov 6), Mon-Fri schedule -> should skip Fri(6), Sat(7), Sun(8), start on Mon(9)!
+        let item = CountdownItemValue(
+            id: UUID(),
+            title: "Workout",
+            mode: .streak,
+            startDate: start,
+            targetDate: start,
+            hasTargetDate: false,
+            isAllDay: true,
+            repeatRule: .none,
+            customRepeatDays: 7,
+            alertsEnabled: true,
+            alertAtCompletion: false,
+            alertLeadMinutes: 0,
+            completedDayKeys: ["2026-11-06"],
+            frozenDayKeys: ["2026-11-09"],
+            activeWeekdaysMask: WeekdayMask.weekdays,
+            dailyReminderHour: 18,
+            dailyReminderMinute: 0
+        )
+
+        let alerts = CountdownCalculator.upcomingStreakReminders(for: item, at: friMorning, maxDays: 3, calendar: utcCalendar)
+        #expect(alerts.count == 3)
+        // Skips Fri(6 completed), Sat(7 rest), Sun(8 rest), Mon(9 frozen) -> schedules Tue(10), Wed(11), Thu(12)
+        #expect(alerts[0].fireDate == makeUTCDate(year: 2026, month: 11, day: 10, hour: 18, minute: 0))
+        #expect(alerts[1].fireDate == makeUTCDate(year: 2026, month: 11, day: 11, hour: 18, minute: 0))
+        #expect(alerts[2].fireDate == makeUTCDate(year: 2026, month: 11, day: 12, hour: 18, minute: 0))
+    }
 }
 
 @Suite("Tally Count Persistence & Notification Scheduler Tests")
@@ -383,7 +547,7 @@ struct CountdownLifecycleTests {
         #expect(authorizedClient.addedRequests.map(\.identifier).contains(CountdownCalculator.notificationIdentifier(for: countdownItem.id, kind: .lead)))
         #expect(authorizedClient.addedRequests.map(\.identifier).contains(CountdownCalculator.notificationIdentifier(for: countdownItem.id, kind: .completion)))
 
-        // Streak daily reminder schedules a repeating calendar notification at 20:30
+        // Smart streak reminders schedule rolling non-repeating calendar notifications at 20:30
         let streakItem = CountdownItemValue(
             id: UUID(),
             title: "Meditate",
@@ -406,9 +570,9 @@ struct CountdownLifecycleTests {
         let streakScheduler = NotificationScheduler(client: streakClient)
         await streakScheduler.syncNotifications(for: streakItem, now: now)
 
-        #expect(streakClient.addedRequests.count == 1)
+        #expect(streakClient.addedRequests.count == NotificationScheduler.defaultStreakLookaheadDays)
         let trigger = streakClient.addedRequests.first?.trigger as? UNCalendarNotificationTrigger
-        #expect(trigger?.repeats == true)
+        #expect(trigger?.repeats == false)
         #expect(trigger?.dateComponents.hour == 20)
         #expect(trigger?.dateComponents.minute == 30)
 
@@ -416,6 +580,51 @@ struct CountdownLifecycleTests {
         let deniedScheduler = NotificationScheduler(client: deniedClient)
         await deniedScheduler.syncNotifications(for: streakItem, now: now)
         #expect(deniedClient.addedRequests.isEmpty)
+    }
+
+    @Test("Streak toggleFreeze and toggleCompletion stay mutually exclusive and persist via SwiftData")
+    func swiftDataFreezeAndCompletionMutualExclusion() throws {
+        let schema = Schema([CountdownItem.self])
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [config])
+        let context = container.mainContext
+
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let twoDaysAgo = calendar.date(byAdding: .day, value: -2, to: today)!
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: today)!
+
+        let streak = CountdownItem(
+            title: "Stretch",
+            mode: .streak,
+            startDate: twoDaysAgo,
+            targetDate: twoDaysAgo,
+            hasTargetDate: false,
+            activeWeekdaysMask: WeekdayMask.allDays
+        )
+        context.insert(streak)
+
+        #expect(streak.toggleCompletion(on: twoDaysAgo, now: today, calendar: calendar))
+        #expect(streak.toggleFreeze(on: yesterday, now: today, calendar: calendar))
+        #expect(streak.isFrozen(on: yesterday, calendar: calendar))
+        #expect(!streak.isCompleted(on: yesterday, calendar: calendar))
+
+        // Checking in today preserves streak through frozen yesterday -> currentStreak = 2
+        #expect(streak.toggleCompletion(on: today, now: today, calendar: calendar))
+        #expect(context.saveReportingError() == nil)
+        #expect(streak.streakSnapshot(at: today, calendar: calendar).currentStreak == 2)
+
+        // Completing a frozen day automatically unfreezes it
+        #expect(streak.toggleCompletion(on: yesterday, now: today, calendar: calendar))
+        #expect(!streak.isFrozen(on: yesterday, calendar: calendar))
+        #expect(streak.isCompleted(on: yesterday, calendar: calendar))
+        #expect(streak.streakSnapshot(at: today, calendar: calendar).currentStreak == 3)
+
+        // Restart clears both completedDayKeys and frozenDayKeys
+        #expect(streak.toggleFreeze(on: today, now: today, calendar: calendar))
+        streak.restartCycle(from: today, calendar: calendar)
+        #expect(streak.completedDayKeys.isEmpty)
+        #expect(streak.frozenDayKeys.isEmpty)
     }
 
     @Test("Streak toggleCompletion enforces startDate...today bounds and persists via SwiftData")

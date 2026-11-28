@@ -536,12 +536,18 @@ private struct SingleTimerWidgetEntryView: View {
         HStack(spacing: 4) {
             ForEach(days) { day in
                 Circle()
-                    .fill(day.isCompleted ? tint : (day.isEditable ? Color(.tertiarySystemFill) : Color.clear))
+                    .fill(
+                        day.isCompleted
+                            ? tint
+                            : (day.isFrozen ? Color.cyan : (day.isEditable && !day.isScheduledRestDay ? Color(.tertiarySystemFill) : Color.clear))
+                    )
                     .frame(width: dotSize, height: dotSize)
                     .overlay(
                         Circle()
                             .stroke(
-                                day.isToday ? tint : Color.secondary.opacity(day.isEditable ? 0.3 : 0.12),
+                                day.isToday
+                                    ? tint
+                                    : (day.isFrozen ? Color.cyan : Color.secondary.opacity(day.isEditable ? 0.35 : 0.12)),
                                 lineWidth: day.isToday ? 1.5 : 0.75
                             )
                     )
@@ -556,16 +562,27 @@ private struct SingleTimerWidgetEntryView: View {
                 .foregroundStyle(day.isToday ? tint : .secondary)
             ZStack {
                 Circle()
-                    .fill(day.isCompleted ? tint : Color(.tertiarySystemFill))
+                    .fill(
+                        day.isCompleted
+                            ? tint
+                            : (day.isFrozen ? Color.cyan.opacity(0.24) : (day.isScheduledRestDay ? Color.clear : Color(.tertiarySystemFill)))
+                    )
                     .frame(width: 28, height: 28)
                     .overlay(
                         Circle()
-                            .stroke(day.isToday ? tint : Color.clear, lineWidth: 1.5)
+                            .stroke(
+                                day.isToday ? tint : (day.isFrozen ? Color.cyan : (day.isScheduledRestDay ? Color.secondary.opacity(0.35) : Color.clear)),
+                                lineWidth: day.isToday || day.isFrozen ? 1.5 : 1
+                            )
                     )
                 if day.isCompleted {
                     Image(systemName: "checkmark")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.white)
+                } else if day.isFrozen {
+                    Image(systemName: "snowflake")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.cyan)
                 }
             }
         }
