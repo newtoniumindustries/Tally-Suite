@@ -11,14 +11,11 @@ struct CanastaTeamSnapshot: Identifiable, Sendable {
     let openingMeld: Int
     let lastRoundDelta: Int?
     let colorToken: String
+    let symbolName: String
+    let isDealer: Bool
 
     var color: Color {
-        switch colorToken {
-        case "blue": return .blue
-        case "red": return .red
-        case "green": return .green
-        default: return .blue
-        }
+        TallyCanastaTeamColor.resolved(token: colorToken, fallbackIndex: max(0, id - 1)).color
     }
 
     func progress(targetScore: Int) -> Double {
@@ -57,6 +54,7 @@ struct CanastaScoreboardSnapshot: Sendable {
     static func from(_ game: CanastaGame) -> CanastaScoreboardSnapshot {
         let descending = Array(game.sortedRounds.reversed())
         let latestRound = descending.first
+        let dealerSlot = game.currentDealerSlot
 
         var teams: [CanastaTeamSnapshot] = [
             CanastaTeamSnapshot(
@@ -65,7 +63,9 @@ struct CanastaScoreboardSnapshot: Sendable {
                 total: game.team1Total,
                 openingMeld: game.openingMeld(for: game.team1Total),
                 lastRoundDelta: latestRound?.team1RoundTotal,
-                colorToken: "blue"
+                colorToken: game.team1ColorToken,
+                symbolName: game.team1SymbolName,
+                isDealer: dealerSlot == .team1
             ),
             CanastaTeamSnapshot(
                 id: 2,
@@ -73,7 +73,9 @@ struct CanastaScoreboardSnapshot: Sendable {
                 total: game.team2Total,
                 openingMeld: game.openingMeld(for: game.team2Total),
                 lastRoundDelta: latestRound?.team2RoundTotal,
-                colorToken: "red"
+                colorToken: game.team2ColorToken,
+                symbolName: game.team2SymbolName,
+                isDealer: dealerSlot == .team2
             )
         ]
 
@@ -85,7 +87,9 @@ struct CanastaScoreboardSnapshot: Sendable {
                     total: game.team3Total,
                     openingMeld: game.openingMeld(for: game.team3Total),
                     lastRoundDelta: latestRound?.team3RoundTotal,
-                    colorToken: "green"
+                    colorToken: game.team3ColorToken,
+                    symbolName: game.team3SymbolName,
+                    isDealer: dealerSlot == .team3
                 )
             )
         }
@@ -117,8 +121,8 @@ struct CanastaScoreboardSnapshot: Sendable {
         targetScore: 5000,
         isThreeTeams: false,
         teams: [
-            CanastaTeamSnapshot(id: 1, name: "Team 1", total: 2450, openingMeld: 90, lastRoundDelta: 850, colorToken: "blue"),
-            CanastaTeamSnapshot(id: 2, name: "Team 2", total: 1800, openingMeld: 90, lastRoundDelta: 420, colorToken: "red")
+            CanastaTeamSnapshot(id: 1, name: "Team 1", total: 2450, openingMeld: 90, lastRoundDelta: 850, colorToken: "blue", symbolName: "♠️", isDealer: true),
+            CanastaTeamSnapshot(id: 2, name: "Team 2", total: 1800, openingMeld: 90, lastRoundDelta: 420, colorToken: "red", symbolName: "♥️", isDealer: false)
         ],
         recentRounds: [
             CanastaRoundSnapshot(id: 4, roundNumber: 4, team1Score: 850, team2Score: 420, team3Score: nil),
@@ -275,6 +279,14 @@ private struct SmallCanastaView: View {
                             Text(team.name)
                                 .font(.caption.weight(.semibold))
                                 .lineLimit(1)
+                            if team.isDealer {
+                                Text("D")
+                                    .font(.system(size: 8, weight: .heavy))
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(team.color.opacity(0.22), in: Capsule())
+                                    .foregroundStyle(team.color)
+                            }
                             Spacer(minLength: 2)
                             Text("\(team.total)")
                                 .font(.system(snapshot.isThreeTeams ? .subheadline : .headline, design: .rounded).weight(.heavy))
@@ -321,10 +333,29 @@ private struct TeamColumnCard: View {
 
     var body: some View {
         VStack(spacing: compact ? 3 : 4) {
-            Text(team.name)
-                .font(compact ? .caption2.bold() : .caption.bold())
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
+            HStack(spacing: 4) {
+                if !compact {
+                    TeamBadgeIcon(
+                        name: team.name,
+                        symbolName: team.symbolName,
+                        tint: team.color,
+                        size: 18,
+                        cornerRadius: 4
+                    )
+                }
+                Text(team.name)
+                    .font(compact ? .caption2.bold() : .caption.bold())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                if team.isDealer {
+                    Text("D")
+                        .font(.system(size: 8, weight: .heavy))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(team.color.opacity(0.22), in: Capsule())
+                        .foregroundStyle(team.color)
+                }
+            }
 
             Text("\(team.total)")
                 .font(.system(compact ? .title3 : .title2, design: .rounded).weight(.heavy))

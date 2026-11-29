@@ -5,5 +5,9 @@ import WidgetKit
 struct TallyCanastaWidgetBundle: WidgetBundle {
     var body: some Widget {
         CanastaScoreboardWidget()
+        #if canImport(ActivityKit)
+        TallyCanastaLiveActivity()
+        #endif
+        QuickRecordRoundControl()
     }
 }

@@ -67,7 +67,7 @@ final class LiveActivityManager {
     }
 
     func reconcile(with matches: [Match]) async {
-        let byID = Dictionary(uniqueKeysWithValues: matches.map { ($0.id, $0) })
+        let byID = Dictionary(matches.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let activeIDs = Set(Activity<TallyItActivityAttributes>.activities.map(\.attributes.matchID))
         for matchID in activeIDs {
             if let match = byID[matchID] {

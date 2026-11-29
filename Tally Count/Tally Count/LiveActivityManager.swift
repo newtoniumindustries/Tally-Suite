@@ -128,7 +128,7 @@ final class LiveActivityManager {
     /// Reconciles active Live Activities against persisted items on launch / foreground:
     /// ends orphaned activities and updates live state for existing timers.
     func reconcile(with items: [CountdownItem], now: Date = Date()) async {
-        let itemsByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        let itemsByID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let activeIDs = Set(Activity<TallyCountActivityAttributes>.activities.map(\.attributes.timerID))
         for timerID in activeIDs {
             if let item = itemsByID[timerID] {

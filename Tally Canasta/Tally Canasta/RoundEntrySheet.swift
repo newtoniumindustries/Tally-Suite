@@ -54,6 +54,13 @@ struct DraftRoundData {
     }
 }
 
+enum CanastaCardEntryMode: String, CaseIterable, Identifiable {
+    case cardCounter = "Card Counter"
+    case quickPoints = "Quick Points"
+
+    var id: String { rawValue }
+}
+
 // MARK: - 5. Round Entry Form (Sliding Pages)
 
 struct RoundEntrySheet: View {
@@ -62,9 +69,11 @@ struct RoundEntrySheet: View {
 
     var game: CanastaGame
     var editingRound: Round?
+    var onSaved: () -> Void = {}
 
     @State private var didInitializeDraft = false
     @State private var draft = DraftRoundData()
+    @State private var entryMode: CanastaCardEntryMode = .cardCounter
     @State private var selectedTab = 0
     @State private var currentDetent: PresentationDetent = .large
     @State private var saveErrorMessage: String?
@@ -78,11 +87,19 @@ struct RoundEntrySheet: View {
             draft.apply(to: newRound)
             modelContext.insert(newRound)
             game.rounds.append(newRound)
+            if game.trackDealer && game.winner == nil {
+                game.rotateDealer()
+            }
         }
         if let error = modelContext.saveReportingError() {
             saveErrorMessage = error
             return
         }
+        TallyCanastaWidgetStore.reloadControls()
+        #if canImport(ActivityKit)
+        Task { await LiveActivityManager.shared.updateIfActive(for: game) }
+        #endif
+        onSaved()
         dismiss()
     }
 
@@ -145,12 +162,22 @@ struct RoundEntrySheet: View {
                         )
                         TwoTeamScoreRow(
                             title: "Mixed",
-                            subtitle: "Canasta",
+                            subtitle: "Canasta (\(game.mixedPts))",
                             team1Label: game.team1Name,
                             team2Label: game.team2Name,
                             count1: $draft.team1.mixedCanastas,
                             count2: $draft.team2.mixedCanastas
                         )
+                        if game.wildCanastaPts > 0 {
+                            TwoTeamScoreRow(
+                                title: "Wild",
+                                subtitle: "Canasta (\(game.wildCanastaPts))",
+                                team1Label: game.team1Name,
+                                team2Label: game.team2Name,
+                                count1: $draft.team1.wildCanastas,
+                                count2: $draft.team2.wildCanastas
+                            )
+                        }
                         TwoTeamScoreRow(
                             title: "Red 3s",
                             subtitle: "2x at ±4+",
@@ -187,28 +214,61 @@ struct RoundEntrySheet: View {
                         }
                     }
 
-                    Section(
-                        header: Text("Melded Cards (Positive Points)"),
-                        footer: Text("Enter the total number of each card type melded on the table.")
-                    ) {
-                        TwoTeamScoreRow(title: "Jokers", subtitle: "\(game.jokerPts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.jokers, count2: $draft.team2.jokers)
-                        TwoTeamScoreRow(title: "Deuces (2s)", subtitle: "\(game.deucePts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.deuces, count2: $draft.team2.deuces)
-                        TwoTeamScoreRow(title: "Aces", subtitle: "\(game.acePts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.aces, count2: $draft.team2.aces)
-                        TwoTeamScoreRow(title: "8 thru King", subtitle: "\(game.highCardPts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.highCards, count2: $draft.team2.highCards)
-                        TwoTeamScoreRow(title: "4 thru 7", subtitle: "\(game.lowCardPts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.lowCards, count2: $draft.team2.lowCards)
-                        TwoTeamScoreRow(title: "Black 3s", subtitle: "\(game.black3Pts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.black3s, count2: $draft.team2.black3s)
+                    Section {
+                        Picker("Card Entry Mode", selection: $entryMode) {
+                            ForEach(CanastaCardEntryMode.allCases) { mode in
+                                Text(mode.rawValue).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                    } header: {
+                        Text("Card Points Entry")
                     }
 
-                    Section(
-                        header: Text("Cards In Hand (Penalty)"),
-                        footer: Text("Points for these cards will be automatically subtracted from the total.")
-                    ) {
-                        TwoTeamScoreRow(title: "Jokers", subtitle: "-\(game.jokerPts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.jokersInHand, count2: $draft.team2.jokersInHand)
-                        TwoTeamScoreRow(title: "Deuces (2s)", subtitle: "-\(game.deucePts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.deucesInHand, count2: $draft.team2.deucesInHand)
-                        TwoTeamScoreRow(title: "Aces", subtitle: "-\(game.acePts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.acesInHand, count2: $draft.team2.acesInHand)
-                        TwoTeamScoreRow(title: "8 thru King", subtitle: "-\(game.highCardPts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.highCardsInHand, count2: $draft.team2.highCardsInHand)
-                        TwoTeamScoreRow(title: "4 thru 7", subtitle: "-\(game.lowCardPts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.lowCardsInHand, count2: $draft.team2.lowCardsInHand)
-                        TwoTeamScoreRow(title: "Black 3s", subtitle: "-\(game.black3Pts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.black3sInHand, count2: $draft.team2.black3sInHand)
+                    if entryMode == .cardCounter {
+                        Section(
+                            header: Text("Melded Cards (Positive Points)"),
+                            footer: Text("Enter the total number of each card type melded on the table.")
+                        ) {
+                            TwoTeamScoreRow(title: "Jokers", subtitle: "\(game.jokerPts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.jokers, count2: $draft.team2.jokers)
+                            TwoTeamScoreRow(title: "Deuces (2s)", subtitle: "\(game.deucePts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.deuces, count2: $draft.team2.deuces)
+                            TwoTeamScoreRow(title: "Aces", subtitle: "\(game.acePts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.aces, count2: $draft.team2.aces)
+                            TwoTeamScoreRow(title: "8 thru King", subtitle: "\(game.highCardPts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.highCards, count2: $draft.team2.highCards)
+                            TwoTeamScoreRow(title: "4 thru 7", subtitle: "\(game.lowCardPts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.lowCards, count2: $draft.team2.lowCards)
+                            TwoTeamScoreRow(title: "Black 3s", subtitle: "\(game.black3Pts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.black3s, count2: $draft.team2.black3s)
+                        }
+
+                        Section(
+                            header: Text("Cards In Hand (Penalty)"),
+                            footer: Text("Points for these cards will be automatically subtracted from the total.")
+                        ) {
+                            TwoTeamScoreRow(title: "Jokers", subtitle: "-\(game.jokerPts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.jokersInHand, count2: $draft.team2.jokersInHand)
+                            TwoTeamScoreRow(title: "Deuces (2s)", subtitle: "-\(game.deucePts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.deucesInHand, count2: $draft.team2.deucesInHand)
+                            TwoTeamScoreRow(title: "Aces", subtitle: "-\(game.acePts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.acesInHand, count2: $draft.team2.acesInHand)
+                            TwoTeamScoreRow(title: "8 thru King", subtitle: "-\(game.highCardPts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.highCardsInHand, count2: $draft.team2.highCardsInHand)
+                            TwoTeamScoreRow(title: "4 thru 7", subtitle: "-\(game.lowCardPts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.lowCardsInHand, count2: $draft.team2.lowCardsInHand)
+                            TwoTeamScoreRow(title: "Black 3s", subtitle: "-\(game.black3Pts) pts/ea", team1Label: game.team1Name, team2Label: game.team2Name, count1: $draft.team1.black3sInHand, count2: $draft.team2.black3sInHand)
+                        }
+                    } else {
+                        Section(
+                            header: Text("Quick Card Points (Lump Sum)"),
+                            footer: Text("Enter pre-counted melded card points (+) and cards left in hand (-) directly. Canastas, Red 3s, and Going Out bonuses above still apply automatically.")
+                        ) {
+                            TwoTeamDirectPointsRow(
+                                title: "Melded Card Pts (+)",
+                                team1Label: game.team1Name,
+                                team2Label: game.team2Name,
+                                points1: $draft.team1.directCardPoints,
+                                points2: $draft.team2.directCardPoints
+                            )
+                            TwoTeamDirectPointsRow(
+                                title: "In-Hand Penalty (-)",
+                                team1Label: game.team1Name,
+                                team2Label: game.team2Name,
+                                points1: $draft.team1.directHandPenaltyPoints,
+                                points2: $draft.team2.directHandPenaltyPoints
+                            )
+                        }
                     }
 
                     Section(header: Text("Live Round Totals")) {
@@ -256,7 +316,10 @@ struct RoundEntrySheet: View {
                             footer: Text("Only one team can go out per round; Concealed replaces standard Going Out. Use negative Red 3s if a team never melded; 4+ Red 3s double automatically.")
                         ) {
                             OneTeamScoreRow(title: "Pure", subtitle: "Canasta", teamLabel: game.team3Name, count: $draft.team3.pureCanastas)
-                            OneTeamScoreRow(title: "Mixed", subtitle: "Canasta", teamLabel: game.team3Name, count: $draft.team3.mixedCanastas)
+                            OneTeamScoreRow(title: "Mixed", subtitle: "Canasta (\(game.mixedPts))", teamLabel: game.team3Name, count: $draft.team3.mixedCanastas)
+                            if game.wildCanastaPts > 0 {
+                                OneTeamScoreRow(title: "Wild", subtitle: "Canasta (\(game.wildCanastaPts))", teamLabel: game.team3Name, count: $draft.team3.wildCanastas)
+                            }
                             OneTeamScoreRow(
                                 title: "Red 3s",
                                 subtitle: "2x at ±4+",
@@ -281,28 +344,57 @@ struct RoundEntrySheet: View {
                             }
                         }
 
-                        Section(
-                            header: Text("Melded Cards (Positive Points)"),
-                            footer: Text("Enter the total number of each card type melded on the table.")
-                        ) {
-                            OneTeamScoreRow(title: "Jokers", subtitle: "\(game.jokerPts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.jokers)
-                            OneTeamScoreRow(title: "Deuces (2s)", subtitle: "\(game.deucePts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.deuces)
-                            OneTeamScoreRow(title: "Aces", subtitle: "\(game.acePts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.aces)
-                            OneTeamScoreRow(title: "8 thru King", subtitle: "\(game.highCardPts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.highCards)
-                            OneTeamScoreRow(title: "4 thru 7", subtitle: "\(game.lowCardPts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.lowCards)
-                            OneTeamScoreRow(title: "Black 3s", subtitle: "\(game.black3Pts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.black3s)
+                        Section {
+                            Picker("Card Entry Mode", selection: $entryMode) {
+                                ForEach(CanastaCardEntryMode.allCases) { mode in
+                                    Text(mode.rawValue).tag(mode)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                        } header: {
+                            Text("Card Points Entry")
                         }
 
-                        Section(
-                            header: Text("Cards In Hand (Penalty)"),
-                            footer: Text("Points for these cards will be automatically subtracted from the total.")
-                        ) {
-                            OneTeamScoreRow(title: "Jokers", subtitle: "-\(game.jokerPts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.jokersInHand)
-                            OneTeamScoreRow(title: "Deuces (2s)", subtitle: "-\(game.deucePts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.deucesInHand)
-                            OneTeamScoreRow(title: "Aces", subtitle: "-\(game.acePts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.acesInHand)
-                            OneTeamScoreRow(title: "8 thru King", subtitle: "-\(game.highCardPts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.highCardsInHand)
-                            OneTeamScoreRow(title: "4 thru 7", subtitle: "-\(game.lowCardPts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.lowCardsInHand)
-                            OneTeamScoreRow(title: "Black 3s", subtitle: "-\(game.black3Pts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.black3sInHand)
+                        if entryMode == .cardCounter {
+                            Section(
+                                header: Text("Melded Cards (Positive Points)"),
+                                footer: Text("Enter the total number of each card type melded on the table.")
+                            ) {
+                                OneTeamScoreRow(title: "Jokers", subtitle: "\(game.jokerPts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.jokers)
+                                OneTeamScoreRow(title: "Deuces (2s)", subtitle: "\(game.deucePts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.deuces)
+                                OneTeamScoreRow(title: "Aces", subtitle: "\(game.acePts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.aces)
+                                OneTeamScoreRow(title: "8 thru King", subtitle: "\(game.highCardPts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.highCards)
+                                OneTeamScoreRow(title: "4 thru 7", subtitle: "\(game.lowCardPts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.lowCards)
+                                OneTeamScoreRow(title: "Black 3s", subtitle: "\(game.black3Pts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.black3s)
+                            }
+
+                            Section(
+                                header: Text("Cards In Hand (Penalty)"),
+                                footer: Text("Points for these cards will be automatically subtracted from the total.")
+                            ) {
+                                OneTeamScoreRow(title: "Jokers", subtitle: "-\(game.jokerPts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.jokersInHand)
+                                OneTeamScoreRow(title: "Deuces (2s)", subtitle: "-\(game.deucePts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.deucesInHand)
+                                OneTeamScoreRow(title: "Aces", subtitle: "-\(game.acePts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.acesInHand)
+                                OneTeamScoreRow(title: "8 thru King", subtitle: "-\(game.highCardPts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.highCardsInHand)
+                                OneTeamScoreRow(title: "4 thru 7", subtitle: "-\(game.lowCardPts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.lowCardsInHand)
+                                OneTeamScoreRow(title: "Black 3s", subtitle: "-\(game.black3Pts) pts/ea", teamLabel: game.team3Name, count: $draft.team3.black3sInHand)
+                            }
+                        } else {
+                            Section(
+                                header: Text("Quick Card Points (Lump Sum)"),
+                                footer: Text("Enter pre-counted melded card points (+) and cards left in hand (-) directly.")
+                            ) {
+                                OneTeamDirectPointsRow(
+                                    title: "Melded Card Pts (+)",
+                                    teamLabel: game.team3Name,
+                                    points: $draft.team3.directCardPoints
+                                )
+                                OneTeamDirectPointsRow(
+                                    title: "In-Hand Penalty (-)",
+                                    teamLabel: game.team3Name,
+                                    points: $draft.team3.directHandPenaltyPoints
+                                )
+                            }
                         }
 
                         Section(header: Text("Live Round Total")) {
@@ -327,6 +419,9 @@ struct RoundEntrySheet: View {
                 didInitializeDraft = true
                 if let round = editingRound {
                     draft = DraftRoundData(from: round)
+                    if draft.team1.usesDirectPoints || draft.team2.usesDirectPoints || draft.team3.usesDirectPoints {
+                        entryMode = .quickPoints
+                    }
                 }
             }
             .toolbar {
@@ -558,6 +653,106 @@ private struct OneTeamScoreRow: View {
                 range: range,
                 accessibilityLabel: "\(teamLabel) \(title)"
             )
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+// MARK: - Quick Points Input Rows
+
+private struct DirectPointsField: View {
+    @Binding var value: Int
+    let accessibilityLabel: String
+
+    @State private var text: String = "0"
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        TextField("0", text: $text)
+            .keyboardType(.numberPad)
+            .textFieldStyle(.roundedBorder)
+            .frame(minWidth: 74, maxWidth: 96)
+            .monospacedDigit()
+            .multilineTextAlignment(.trailing)
+            .focused($isFocused)
+            .accessibilityLabel(accessibilityLabel)
+            .onChange(of: isFocused) { _, focused in
+                if !focused { commit() }
+            }
+            .onChange(of: text) { _, newValue in
+                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    value = 0
+                    return
+                }
+                if let parsed = TallyMath.parseNonNegativeInt(trimmed, max: TallyMath.maxRulePoints) {
+                    if value != parsed { value = parsed }
+                }
+            }
+            .onAppear {
+                text = value == 0 ? "" : "\(value)"
+            }
+    }
+
+    private func commit() {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            value = 0
+            text = ""
+        } else if let parsed = TallyMath.parseNonNegativeInt(trimmed, max: TallyMath.maxRulePoints) {
+            value = parsed
+            text = parsed == 0 ? "" : "\(parsed)"
+        } else {
+            text = value == 0 ? "" : "\(value)"
+        }
+    }
+}
+
+private struct TwoTeamDirectPointsRow: View {
+    let title: String
+    let team1Label: String
+    let team2Label: String
+    @Binding var points1: Int
+    @Binding var points2: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .fontWeight(.semibold)
+
+            HStack {
+                Text(team1Label)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                DirectPointsField(value: $points1, accessibilityLabel: "\(team1Label) \(title)")
+            }
+
+            HStack {
+                Text(team2Label)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                DirectPointsField(value: $points2, accessibilityLabel: "\(team2Label) \(title)")
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+private struct OneTeamDirectPointsRow: View {
+    let title: String
+    let teamLabel: String
+    @Binding var points: Int
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .fontWeight(.semibold)
+            Spacer()
+            DirectPointsField(value: $points, accessibilityLabel: "\(teamLabel) \(title)")
         }
         .padding(.vertical, 4)
     }

@@ -152,4 +152,189 @@ struct CanastaGameTests {
         #expect(TallyCanastaDeepLink.parse(URL(string: "https://example.com")!) == nil)
         #expect(TallyCanastaDeepLink.parse(URL(string: "tallycanasta://game/invalid-id")!) == nil)
     }
+
+    @Test("Wild Canasta and Quick Points (direct card points & hand penalty) score and clamp accurately")
+    func wildCanastaAndQuickPointsScoring() {
+        let handAndFoot = RuleSet.makeHandAndFootPreset().scoringRules
+        #expect(handAndFoot.wildCanastaPts == 1500)
+        #expect(handAndFoot.targetScore == 10000)
+
+        let input = CanastaTeamRoundInput(
+            red3s: 2,                  // 200
+            mixedCanastas: 1,          // 300
+            pureCanastas: 1,           // 500
+            wildCanastas: 1,           // 1500
+            wentOut: true,             // 100
+            directCardPoints: 385,     // +385
+            directHandPenaltyPoints: 75 // -75
+        )
+        // Base: 200 + 300 + 500 + 1500 + 100 = 2600; +385 - 75 = +310 -> 2910
+        #expect(CanastaScorer.roundTotal(for: input, rules: handAndFoot) == 2910)
+        #expect(input.usesDirectPoints)
+
+        // Classic preset has wildCanastaPts == 0, so wildCanastas adds 0
+        let classic = RuleSet.makeClassicPreset().scoringRules
+        #expect(classic.wildCanastaPts == 0)
+        #expect(CanastaScorer.roundTotal(for: CanastaTeamRoundInput(wildCanastas: 2), rules: classic) == 0)
+    }
+
+    @Test("Hand & Foot and Samba presets expose expected targets, bonuses, and opening meld thresholds")
+    func builtInVariantPresets() {
+        let presets = RuleSet.allBuiltInPresets()
+        #expect(presets.map(\.name) == ["Classic", "Modern American", "Hand & Foot", "Samba"])
+
+        let hf = RuleSet.makeHandAndFootPreset().scoringRules
+        #expect(hf.openingMeldRequirement(for: 0) == 50)
+        #expect(hf.openingMeldRequirement(for: 2500) == 90)
+        #expect(hf.openingMeldRequirement(for: 5000) == 120)
+
+        let samba = RuleSet.makeSambaPreset().scoringRules
+        #expect(samba.targetScore == 10000)
+        #expect(samba.wildCanastaPts == 1500)
+        #expect(samba.outPts == 200)
+    }
+
+    @Test("TallyCanastaTeamColor and TallyCanastaIconCatalog resolve colors, emojis, and monograms")
+    func teamThemeAndIconCatalog() {
+        #expect(TallyCanastaTeamColor.resolved(token: "purple", fallbackIndex: 0) == .purple)
+        #expect(TallyCanastaTeamColor.resolved(token: "", fallbackIndex: 0) == .blue)
+        #expect(TallyCanastaTeamColor.resolved(token: "", fallbackIndex: 1) == .red)
+        #expect(TallyCanastaTeamColor.resolved(token: "", fallbackIndex: 2) == .green)
+
+        #expect(TallyCanastaIconCatalog.isEmoji("♠️"))
+        #expect(!TallyCanastaIconCatalog.isEmoji("suit.spade.fill"))
+        #expect(TallyCanastaIconCatalog.extractFirstEmoji(from: "Go 🃏 Team") == "🃏")
+        #expect(TallyCanastaIconCatalog.monogram(for: "North & South") == "N&")
+        #expect(TallyCanastaIconCatalog.monogram(for: "Aces") == "AC")
+    }
+
+    @Test("Rotating dealer wraps cleanly for 2-team and 3-team games and hides once won")
+    func dealerRotationLifecycle() {
+        let rules = RuleSet.makeClassicPreset()
+        rules.targetScore = 1000
+        let game = CanastaGame(
+            team1Name: "North",
+            team2Name: "South",
+            team3Name: "East",
+            trackDealer: true,
+            rules: rules
+        )
+
+        #expect(game.currentDealerSlot == .team1)
+        game.rotateDealer()
+        #expect(game.currentDealerSlot == .team2)
+        game.rotateDealer()
+        #expect(game.currentDealerSlot == .team3)
+        game.rotateDealer()
+        #expect(game.currentDealerSlot == .team1)
+
+        game.setDealer(slot: .team3)
+        #expect(game.currentDealerSlot == .team3)
+
+        let r1 = Round(roundNumber: 1)
+        r1.game = game
+        r1.apply(CanastaTeamRoundInput(pureCanastas: 2), for: .team1) // 1000 -> North wins
+        game.rounds = [r1]
+        #expect(game.winner == "North")
+        #expect(game.currentDealerSlot == nil)
+    }
+
+    @Test("CanastaStatsCalculator computes chronological win streaks, averages, best round, and Canasta totals")
+    func careerStatsCalculation() {
+        let rules = RuleSet.makeHandAndFootPreset()
+        rules.targetScore = 1000
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        func makeGame(offset: TimeInterval, t1Pure: Int, t1Mixed: Int, t1Wild: Int, t2Pure: Int) -> CanastaGame {
+            let g = CanastaGame(
+                team1Name: "Aces",
+                team2Name: "Kings",
+                team1ColorToken: "indigo",
+                team1SymbolName: "♠️",
+                rules: rules
+            )
+            g.date = t0.addingTimeInterval(offset)
+            let r = Round(roundNumber: 1)
+            r.game = g
+            r.apply(CanastaTeamRoundInput(mixedCanastas: t1Mixed, pureCanastas: t1Pure, wildCanastas: t1Wild), for: .team1)
+            r.apply(CanastaTeamRoundInput(pureCanastas: t2Pure), for: .team2)
+            g.rounds = [r]
+            return g
+        }
+
+        // Chronological for Aces: Win (1500), Win (1300), Loss (500 vs 1500), Win (2000)
+        let g1 = makeGame(offset: 100, t1Pure: 3, t1Mixed: 0, t1Wild: 0, t2Pure: 1) // 1500 vs 500
+        let g2 = makeGame(offset: 200, t1Pure: 2, t1Mixed: 1, t1Wild: 0, t2Pure: 1) // 1300 vs 500
+        let g3 = makeGame(offset: 300, t1Pure: 1, t1Mixed: 0, t1Wild: 0, t2Pure: 3) // 500 vs 1500
+        let g4 = makeGame(offset: 400, t1Pure: 1, t1Mixed: 0, t1Wild: 1, t2Pure: 1) // 2000 vs 500
+
+        // Shuffled order to verify chronological streak calculation
+        let rows = CanastaStatsCalculator.compute(from: [g4, g2, g1, g3])
+        let aces = try! #require(rows.first(where: { $0.teamName == "Aces" }))
+        let kings = try! #require(rows.first(where: { $0.teamName == "Kings" }))
+
+        #expect(aces.wins == 3 && aces.losses == 1)
+        #expect(aces.currentWinStreak == 1)
+        #expect(aces.bestWinStreak == 2)
+        #expect(aces.totalPureCanastas == 7)
+        #expect(aces.totalMixedCanastas == 1)
+        #expect(aces.totalWildCanastas == 1)
+        #expect(aces.bestRoundScore == 2000)
+        #expect(aces.colorToken == "indigo")
+        #expect(aces.symbolName == "♠️")
+
+        #expect(kings.wins == 1 && kings.losses == 3)
+        #expect(kings.currentWinStreak == 0)
+        #expect(kings.bestWinStreak == 1)
+    }
+
+    @Test("SwiftData persists team appearance, wild canasta, quick points, dealer, and Live Activity state")
+    func swiftDataPersistenceAndLiveActivityMapping() throws {
+        let schema = Schema([CanastaGame.self, Round.self, RuleSet.self, TallyPlayer.self])
+        let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [config])
+        let context = container.mainContext
+
+        let rules = RuleSet.makeHandAndFootPreset()
+        context.insert(rules)
+
+        let game = CanastaGame(
+            team1Name: "Spades",
+            team2Name: "Hearts",
+            team1ColorToken: "indigo",
+            team2ColorToken: "orange",
+            team1SymbolName: "♠️",
+            team2SymbolName: "♥️",
+            trackDealer: true,
+            rules: rules
+        )
+        game.rotateDealer()
+
+        let r1 = Round(roundNumber: 1)
+        r1.apply(
+            CanastaTeamRoundInput(pureCanastas: 1, wildCanastas: 1, directCardPoints: 250, directHandPenaltyPoints: 50),
+            for: .team1
+        )
+        r1.apply(CanastaTeamRoundInput(mixedCanastas: 2, directCardPoints: 180), for: .team2)
+        context.insert(game)
+        context.insert(r1)
+        game.rounds.append(r1)
+        #expect(context.saveReportingError() == nil)
+
+        let fetched = try #require(try context.fetch(FetchDescriptor<CanastaGame>()).first)
+        #expect(fetched.ruleSetName == "Hand & Foot")
+        #expect(fetched.wildCanastaPts == 1500)
+        #expect(fetched.team1Total == 2200)
+        #expect(fetched.team2Total == 780)
+        #expect(fetched.team1SymbolName == "♠️")
+        #expect(fetched.currentDealerSlot == .team2)
+
+        #if canImport(ActivityKit)
+        let state = TallyCanastaLiveActivityUpdater.makeContentState(from: fetched)
+        #expect(state.teams.count == 2)
+        #expect(state.teams[0].total == 2200)
+        #expect(state.teams[0].symbolName == "♠️")
+        #expect(state.dealerSlotRaw == CanastaTeamSlot.team2.rawValue)
+        #endif
+    }
 }

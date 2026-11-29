@@ -2,6 +2,39 @@ import SwiftData
 import SwiftUI
 import TallyCore
 
+@MainActor
+enum CanastaRuleSeeder {
+    /// Ensures Classic, Modern American, Hand & Foot, and Samba built-in presets exist and stay up to date.
+    @discardableResult
+    static func ensureBuiltInPresets(in context: ModelContext, existing: [RuleSet]) -> String? {
+        var didChange = false
+        let existingNames = Set(existing.map { $0.name.lowercased() })
+
+        for preset in RuleSet.allBuiltInPresets() {
+            if !existingNames.contains(preset.name.lowercased()) {
+                context.insert(preset)
+                didChange = true
+            }
+        }
+
+        // Upgrade existing built-in Modern American preset thresholds if still on old Classic values
+        for rule in existing where rule.isBuiltIn && rule.name == "Modern American" && rule.meldTier1Requirement == 50 {
+            rule.meldBelowZero = 125
+            rule.meldTier1Threshold = 3000
+            rule.meldTier1Requirement = 125
+            rule.meldTier2Threshold = 5000
+            rule.meldTier2Requirement = 155
+            rule.meldTier3Requirement = 180
+            didChange = true
+        }
+
+        if didChange {
+            return context.saveReportingError()
+        }
+        return nil
+    }
+}
+
 // MARK: - 2. New Game Setup
 
 struct NewGameSheet: View {
@@ -23,6 +56,13 @@ struct NewGameSheet: View {
     @State private var team1 = "Team 1"
     @State private var team2 = "Team 2"
     @State private var team3 = ""
+    @State private var team1Color: String = TallyCanastaTeamColor.blue.rawValue
+    @State private var team2Color: String = TallyCanastaTeamColor.red.rawValue
+    @State private var team3Color: String = TallyCanastaTeamColor.green.rawValue
+    @State private var team1Symbol: String = ""
+    @State private var team2Symbol: String = ""
+    @State private var team3Symbol: String = ""
+    @State private var trackDealer: Bool = false
     @State private var customWinningScore = "5000"
 
     private var selectedRuleSet: RuleSet? {
@@ -68,20 +108,29 @@ struct NewGameSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Teams") {
+                Section {
                     TeamNameInputRow(
                         placeholder: "Team 1 Name",
+                        fallbackColorIndex: 0,
                         teamName: $team1,
+                        colorToken: $team1Color,
+                        symbolName: $team1Symbol,
                         players: players
                     )
                     TeamNameInputRow(
                         placeholder: "Team 2 Name",
+                        fallbackColorIndex: 1,
                         teamName: $team2,
+                        colorToken: $team2Color,
+                        symbolName: $team2Symbol,
                         players: players
                     )
                     TeamNameInputRow(
                         placeholder: "Team 3 Name (Optional)",
+                        fallbackColorIndex: 2,
                         teamName: $team3,
+                        colorToken: $team3Color,
+                        symbolName: $team3Symbol,
                         players: players
                     )
 
@@ -90,6 +139,10 @@ struct NewGameSheet: View {
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
+                } header: {
+                    Text("Teams")
+                } footer: {
+                    Text("Tap a team badge to customize its color or emoji icon.")
                 }
 
                 Section("Scoring Rules") {
@@ -140,6 +193,8 @@ struct NewGameSheet: View {
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
+
+                    Toggle("Track Rotating Dealer", isOn: $trackDealer)
                 }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -191,40 +246,14 @@ struct NewGameSheet: View {
     }
 
     private func seedAndSyncRules() {
-        if ruleSets.isEmpty {
-            let classic = RuleSet.makeClassicPreset()
-            let modern = RuleSet.makeModernAmericanPreset()
-            modelContext.insert(classic)
-            modelContext.insert(modern)
-            if let error = modelContext.saveReportingError() {
-                saveErrorMessage = error
-                return
-            }
-            if !isUsingFallbackStore {
-                hasSeededDefaultRules = true
-            }
-            selectedRuleSetID = classic.persistentModelID
-            customWinningScore = String(classic.targetScore)
-        } else {
-            // Upgrade existing built-in Modern American preset thresholds if still on old Classic values
-            var didUpgradeBuiltIn = false
-            for rule in ruleSets where rule.isBuiltIn && rule.name == "Modern American" && rule.meldTier1Requirement == 50 {
-                rule.meldBelowZero = 125
-                rule.meldTier1Threshold = 3000
-                rule.meldTier1Requirement = 125
-                rule.meldTier2Threshold = 5000
-                rule.meldTier2Requirement = 155
-                rule.meldTier3Requirement = 180
-                didUpgradeBuiltIn = true
-            }
-            if didUpgradeBuiltIn {
-                modelContext.saveLoggingErrors()
-            }
-            if !isUsingFallbackStore && !hasSeededDefaultRules {
-                hasSeededDefaultRules = true
-            }
-            syncSelectedRuleSetIfNeeded()
+        if let error = CanastaRuleSeeder.ensureBuiltInPresets(in: modelContext, existing: ruleSets) {
+            saveErrorMessage = error
+            return
         }
+        if !isUsingFallbackStore && !hasSeededDefaultRules {
+            hasSeededDefaultRules = true
+        }
+        syncSelectedRuleSetIfNeeded()
     }
 
     private func syncSelectedRuleSetIfNeeded() {
@@ -235,9 +264,9 @@ struct NewGameSheet: View {
             }
             return
         }
-        if let first = ruleSets.first {
-            selectedRuleSetID = first.persistentModelID
-            customWinningScore = String(first.targetScore)
+        if let preferred = ruleSets.first(where: { $0.name == "Classic" }) ?? ruleSets.first {
+            selectedRuleSetID = preferred.persistentModelID
+            customWinningScore = String(preferred.targetScore)
         }
     }
 
@@ -245,25 +274,80 @@ struct NewGameSheet: View {
         guard let rules = selectedRuleSet, canStartGame else { return }
         let names = trimmedTeams
 
-        let newGame = CanastaGame(team1Name: names.t1, team2Name: names.t2, team3Name: names.t3, rules: rules)
+        let newGame = CanastaGame(
+            team1Name: names.t1,
+            team2Name: names.t2,
+            team3Name: names.t3,
+            team1ColorToken: team1Color,
+            team2ColorToken: team2Color,
+            team3ColorToken: team3Color,
+            team1SymbolName: team1Symbol,
+            team2SymbolName: team2Symbol,
+            team3SymbolName: team3Symbol,
+            trackDealer: trackDealer,
+            rules: rules
+        )
         newGame.targetScore = parsedWinningScore ?? max(1, rules.targetScore)
         modelContext.insert(newGame)
         if let error = modelContext.saveReportingError() {
             saveErrorMessage = error
             return
         }
+        TallyCanastaWidgetStore.reloadControls()
         dismiss()
     }
 }
 
 private struct TeamNameInputRow: View {
     let placeholder: String
+    let fallbackColorIndex: Int
     @Binding var teamName: String
+    @Binding var colorToken: String
+    @Binding var symbolName: String
     let players: [TallyPlayer]
 
     var body: some View {
-        HStack {
+        let tint = TallyCanastaTeamColor.resolved(token: colorToken, fallbackIndex: fallbackColorIndex).color
+
+        HStack(spacing: 10) {
+            Menu {
+                Section("Team Color") {
+                    ForEach(TallyCanastaTeamColor.allCases) { swatch in
+                        Button {
+                            colorToken = swatch.rawValue
+                        } label: {
+                            HStack {
+                                Text(swatch.displayName)
+                                if colorToken == swatch.rawValue {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                }
+                Section("Badge Emoji") {
+                    Button("None (Monogram)") {
+                        symbolName = ""
+                    }
+                    ForEach(TallyCanastaIconCatalog.quickEmojis, id: \.self) { emoji in
+                        Button("\(emoji) \(symbolName == emoji ? "✓" : "")") {
+                            symbolName = emoji
+                        }
+                    }
+                }
+            } label: {
+                TeamBadgeIcon(
+                    name: teamName.isEmpty ? placeholder : teamName,
+                    symbolName: symbolName,
+                    tint: tint,
+                    size: 32,
+                    cornerRadius: 8
+                )
+            }
+            .accessibilityLabel("Customize color and icon for \(placeholder)")
+
             TextField(placeholder, text: $teamName)
+
             if !players.isEmpty {
                 Menu {
                     Section("Set Team Name") {
@@ -396,6 +480,7 @@ struct CustomRuleSheet: View {
     @State private var red3 = "100"
     @State private var mixed = "300"
     @State private var pure = "500"
+    @State private var wildCanasta = "0"
     @State private var out = "100"
     @State private var outConcealed = "200"
     @State private var joker = "50"
@@ -443,6 +528,7 @@ struct CustomRuleSheet: View {
             && TallyMath.parseNonNegativeInt(red3, max: TallyMath.maxRulePoints) != nil
             && TallyMath.parseNonNegativeInt(mixed, max: TallyMath.maxRulePoints) != nil
             && TallyMath.parseNonNegativeInt(pure, max: TallyMath.maxRulePoints) != nil
+            && TallyMath.parseNonNegativeInt(wildCanasta, max: TallyMath.maxRulePoints) != nil
             && TallyMath.parseNonNegativeInt(out, max: TallyMath.maxRulePoints) != nil
             && TallyMath.parseNonNegativeInt(outConcealed, max: TallyMath.maxRulePoints) != nil
             && TallyMath.parseNonNegativeInt(joker, max: TallyMath.maxRulePoints) != nil
@@ -464,6 +550,7 @@ struct CustomRuleSheet: View {
         let red3Val = TallyMath.parseNonNegativeInt(red3, max: TallyMath.maxRulePoints) ?? 100
         let mixedVal = TallyMath.parseNonNegativeInt(mixed, max: TallyMath.maxRulePoints) ?? 300
         let pureVal = TallyMath.parseNonNegativeInt(pure, max: TallyMath.maxRulePoints) ?? 500
+        let wildVal = TallyMath.parseNonNegativeInt(wildCanasta, max: TallyMath.maxRulePoints) ?? 0
         let outVal = TallyMath.parseNonNegativeInt(out, max: TallyMath.maxRulePoints) ?? 100
         let outConcealedVal = TallyMath.parseNonNegativeInt(outConcealed, max: TallyMath.maxRulePoints) ?? 200
         let jokerVal = TallyMath.parseNonNegativeInt(joker, max: TallyMath.maxRulePoints) ?? 50
@@ -486,6 +573,7 @@ struct CustomRuleSheet: View {
             existingRuleSet.red3Pts = red3Val
             existingRuleSet.mixedPts = mixedVal
             existingRuleSet.purePts = pureVal
+            existingRuleSet.wildCanastaPts = wildVal
             existingRuleSet.outPts = outVal
             existingRuleSet.outConcealedPts = outConcealedVal
             existingRuleSet.jokerPts = jokerVal
@@ -508,6 +596,7 @@ struct CustomRuleSheet: View {
                 red3Pts: red3Val,
                 mixedPts: mixedVal,
                 purePts: pureVal,
+                wildCanastaPts: wildVal,
                 outPts: outVal,
                 outConcealedPts: outConcealedVal,
                 jokerPts: jokerVal,
@@ -554,6 +643,7 @@ struct CustomRuleSheet: View {
                     CustomRuleInputRow(title: "Red 3 Points", value: $red3)
                     CustomRuleInputRow(title: "Mixed Canasta Points", value: $mixed)
                     CustomRuleInputRow(title: "Pure Canasta Points", value: $pure)
+                    CustomRuleInputRow(title: "Wild Canasta (0 = Off)", value: $wildCanasta)
                     CustomRuleInputRow(title: "Going Out Bonus", value: $out)
                     CustomRuleInputRow(title: "Going Out Concealed", value: $outConcealed)
                 }
@@ -596,6 +686,7 @@ struct CustomRuleSheet: View {
                 red3 = String(rules.red3Pts)
                 mixed = String(rules.mixedPts)
                 pure = String(rules.purePts)
+                wildCanasta = String(rules.wildCanastaPts)
                 out = String(rules.outPts)
                 outConcealed = String(rules.outConcealedPts)
                 joker = String(rules.jokerPts)
@@ -655,6 +746,9 @@ struct RuleDetailsSheet: View {
                 ) {
                     RuleRow(title: "Pure Canasta", points: rules.purePts)
                     RuleRow(title: "Mixed Canasta", points: rules.mixedPts)
+                    if rules.wildCanastaPts > 0 {
+                        RuleRow(title: "Wild Canasta", points: rules.wildCanastaPts)
+                    }
                     RuleRow(title: "Red 3", points: rules.red3Pts)
                     RuleRow(title: "Going Out", points: rules.outPts)
                     RuleRow(title: "Going Out Concealed", points: rules.outConcealedPts)
@@ -710,6 +804,182 @@ struct HowToPlaySheet: View {
                     Button("Done") { dismiss() }
                 }
             }
+        }
+    }
+}
+
+// MARK: - 8. Rules Tab View (Rule Sets + How to Play Reference)
+
+struct CanastaRulesTabView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \RuleSet.name) private var ruleSets: [RuleSet]
+
+    @Binding var openHowToPlayOnAppear: Bool
+
+    @State private var selectedRuleForDetails: RuleSet?
+    @State private var ruleToEdit: RuleSet?
+    @State private var showingCreateRule = false
+    @State private var showingHowToPlay = false
+    @State private var dummySelectionID: PersistentIdentifier?
+    @State private var saveErrorMessage: String?
+
+    private var builtInRuleSets: [RuleSet] {
+        ruleSets.filter { $0.isBuiltIn }
+    }
+
+    private var customRuleSets: [RuleSet] {
+        ruleSets.filter { !$0.isBuiltIn }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Quick Reference") {
+                    Button {
+                        showingHowToPlay = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "book.pages.fill")
+                                .font(.title3)
+                                .foregroundStyle(.tint)
+                                .frame(width: 28)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("How to Play Canasta")
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                Text("Deal counts, melds, special cards, and going out concealed")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+
+                Section("Built-In Presets (Tap for Details)") {
+                    ForEach(builtInRuleSets) { rules in
+                        Button {
+                            selectedRuleForDetails = rules
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(rules.name)
+                                        .font(.headline)
+                                        .foregroundStyle(.primary)
+                                    let wildSuffix = rules.wildCanastaPts > 0 ? " • Wild \(rules.wildCanastaPts)" : ""
+                                    Text("Goal \(rules.targetScore) • Pure \(rules.purePts) • Mixed \(rules.mixedPts)\(wildSuffix)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "info.circle")
+                                    .foregroundStyle(.tint)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+
+                Section("Custom Rule Sets") {
+                    if customRuleSets.isEmpty {
+                        Text("Create custom house rules for your table.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(customRuleSets) { rules in
+                            Button {
+                                ruleToEdit = rules
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(rules.name)
+                                            .font(.headline)
+                                            .foregroundStyle(.primary)
+                                        let wildSuffix = rules.wildCanastaPts > 0 ? " • Wild \(rules.wildCanastaPts)" : ""
+                                        Text("Goal \(rules.targetScore) • Pure \(rules.purePts) • Mixed \(rules.mixedPts)\(wildSuffix)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "pencil")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                        .onDelete(perform: deleteCustomRules)
+                    }
+
+                    Button {
+                        showingCreateRule = true
+                    } label: {
+                        Label("Create Custom Rule Set", systemImage: "plus.circle.fill")
+                    }
+                }
+            }
+            .navigationTitle("Rules")
+            .onAppear {
+                if let error = CanastaRuleSeeder.ensureBuiltInPresets(in: modelContext, existing: ruleSets) {
+                    saveErrorMessage = error
+                }
+                if openHowToPlayOnAppear {
+                    openHowToPlayOnAppear = false
+                    showingHowToPlay = true
+                }
+            }
+            .onChange(of: openHowToPlayOnAppear) { _, shouldOpen in
+                if shouldOpen {
+                    openHowToPlayOnAppear = false
+                    showingHowToPlay = true
+                }
+            }
+            .sheet(isPresented: $showingHowToPlay) {
+                HowToPlaySheet()
+            }
+            .sheet(item: $selectedRuleForDetails) { rules in
+                RuleDetailsSheet(rules: rules)
+            }
+            .sheet(item: $ruleToEdit) { rules in
+                CustomRuleSheet(
+                    existingRuleSet: rules,
+                    existingRuleSets: ruleSets,
+                    selectedRuleSetID: $dummySelectionID
+                )
+            }
+            .sheet(isPresented: $showingCreateRule) {
+                CustomRuleSheet(
+                    existingRuleSet: nil,
+                    existingRuleSets: ruleSets,
+                    selectedRuleSetID: $dummySelectionID
+                )
+            }
+            .alert(
+                "Could Not Save",
+                isPresented: Binding(
+                    get: { saveErrorMessage != nil },
+                    set: { if !$0 { saveErrorMessage = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) { saveErrorMessage = nil }
+            } message: {
+                Text(saveErrorMessage ?? "")
+            }
+        }
+    }
+
+    private func deleteCustomRules(offsets: IndexSet) {
+        let snapshot = customRuleSets
+        let toDelete = offsets.compactMap { snapshot.indices.contains($0) ? snapshot[$0] : nil }
+        for rules in toDelete {
+            modelContext.delete(rules)
+        }
+        if let error = modelContext.saveReportingError() {
+            saveErrorMessage = error
         }
     }
 }

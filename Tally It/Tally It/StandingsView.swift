@@ -24,7 +24,8 @@ struct StandingsView: View {
 
     private var teamsByID: [UUID: (team: Team, index: Int)] {
         Dictionary(
-            uniqueKeysWithValues: teams.enumerated().map { idx, team in (team.id, (team, idx)) }
+            teams.enumerated().map { idx, team in (team.id, (team, idx)) },
+            uniquingKeysWith: { first, _ in first }
         )
     }
 
